@@ -18,22 +18,23 @@ COLUMNS = "name, light, humidity, notes"
 ALIVE = "deleted_at IS NULL"
 
 
-def clean_name(name: str) -> str:
+# `table` is "location" or "plant": both are addressed by a unique, case-insensitive name.
+def clean_name(name: str, table: str = "location") -> str:
     name = name.strip()
     if not name:
-        raise ToolError("A location name must not be blank.")
+        raise ToolError(f"A {table} name must not be blank.")
     return name
 
 
-async def not_found(conn, name: str) -> ToolError:
-    names = await conn.fetchval(f"SELECT string_agg(name, ', ' ORDER BY lower(name)) FROM location WHERE {ALIVE}")
-    existing = f"Existing: {names}." if names else "There are no locations yet."
-    return ToolError(f'No location named "{name}". {existing}')
+async def not_found(conn, name: str, table: str = "location") -> ToolError:
+    names = await conn.fetchval(f"SELECT string_agg(name, ', ' ORDER BY lower(name)) FROM {table} WHERE {ALIVE}")
+    existing = f"Existing: {names}." if names else f"There are no {table}s yet."
+    return ToolError(f'No {table} named "{name}". {existing}')
 
 
-async def name_taken(conn, name: str) -> ToolError:
-    existing = await conn.fetchval(f"SELECT name FROM location WHERE lower(name) = lower($1) AND {ALIVE}", name)
-    return ToolError(f'A location named "{existing}" already exists.')
+async def name_taken(conn, name: str, table: str = "location") -> ToolError:
+    existing = await conn.fetchval(f"SELECT name FROM {table} WHERE lower(name) = lower($1) AND {ALIVE}", name)
+    return ToolError(f'A {table} named "{existing}" already exists.')
 
 
 def register(mcp: MCPServer, pool: asyncpg.Pool, clock: Callable[[], datetime]) -> None:
@@ -95,9 +96,16 @@ def register(mcp: MCPServer, pool: asyncpg.Pool, clock: Callable[[], datetime]) 
 
     @mcp.tool()
     async def delete_location(name: str) -> Location:
-        """Delete a location found by name. Its name can then be reused."""
+        """Delete a location found by name. Its name can then be reused. Refused while it has plants."""
         name = clean_name(name)
         async with pool.acquire() as conn:
+            plants = await conn.fetchval(
+                f"""SELECT string_agg(p.name, ', ' ORDER BY lower(p.name)) FROM plant p JOIN location l ON l.id = p.location_id
+                WHERE lower(l.name) = lower($1) AND l.{ALIVE} AND p.{ALIVE}""",
+                name,
+            )
+            if plants:
+                raise ToolError(f'Location "{name}" still has plants: {plants}. Move or delete them first.')
             row = await conn.fetchrow(
                 f"UPDATE location SET deleted_at = $2 WHERE lower(name) = lower($1) AND {ALIVE} RETURNING {COLUMNS}",
                 name, clock(),

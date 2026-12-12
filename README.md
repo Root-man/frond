@@ -232,4 +232,4 @@ the first change to an existing table needs one.
 ## Status
 
 App skeleton (#1): config, schema at startup, `/mcp`, and the Telegram bot polling with no
-handlers. Location tools (#2). The test harness lives in `tests/`.
+handlers. Location tools (#2). Plant tools (#3). The test harness lives in `tests/`.

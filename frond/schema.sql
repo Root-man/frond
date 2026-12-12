@@ -9,3 +9,16 @@ CREATE TABLE IF NOT EXISTS location (
     deleted_at timestamptz
 );
 CREATE UNIQUE INDEX IF NOT EXISTS location_name_key ON location (lower(name)) WHERE deleted_at IS NULL;
+
+CREATE TABLE IF NOT EXISTS plant (
+    id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    name        text NOT NULL,
+    location_id bigint REFERENCES location,
+    species     text NOT NULL DEFAULT '',
+    pot         text NOT NULL DEFAULT '',
+    size        text NOT NULL DEFAULT '',
+    health      text NOT NULL DEFAULT '',
+    notes       text NOT NULL DEFAULT '',
+    deleted_at  timestamptz
+);
+CREATE UNIQUE INDEX IF NOT EXISTS plant_name_key ON plant (lower(name)) WHERE deleted_at IS NULL;
