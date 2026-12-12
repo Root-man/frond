@@ -191,7 +191,10 @@ the first change to an existing table needs one.
 
 ## Deployment
 
-- **Image:** `ghcr.io/<owner>/frond:<version>`, built and pushed by GitHub Actions on a tag.
+- **Image:** `ghcr.io/<owner>/frond:<version>`, built and pushed by GitHub Actions on a tag `v*`
+  (`v0.1.0` → `0.1.0`), after the tests and a smoke test of the image pass. The smoke test starts
+  the real bot, so it needs a separate **test bot**'s token in the repo secret
+  `FROND_TEST_TELEGRAM_TOKEN`; never the production bot's, since two pollers on one token conflict.
 - **One replica**, replaced rather than rolled (see Architecture).
 - **Database:** any Postgres; frond needs one database and a role that owns it, passed as
   `DATABASE_URL`. It does not care whether the server is shared with other apps. Backups are the
@@ -232,5 +235,7 @@ the first change to an existing table needs one.
 
 ## Status
 
-App skeleton (#1): config, schema at startup, `/mcp`, and the Telegram bot polling with no
-handlers. Location tools (#2). Plant tools (#3). Plant journal (#4). OAuth 2.1 for `/mcp` with passkey `/login` (#7). The test harness lives in `tests/`.
+The MVP is complete: app skeleton (#1), location tools (#2), plant tools (#3), plant journal (#4),
+schedule tools (#5), passkey `/setup` (#6), OAuth 2.1 for `/mcp` with passkey `/login` (#7), the
+daily digest (#8), button presses and the care log (#9), the season-end notice (#10), and the
+container image released by GitHub Actions (#11). The test harness lives in `tests/`.
