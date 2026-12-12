@@ -10,7 +10,7 @@ from starlette.applications import Starlette
 from telegram import Bot
 from telegram.ext import Application
 
-from frond import locations, passkeys, plants, schedules
+from frond import locations, oauth, passkeys, plants, schedules
 from frond.config import Config
 
 SCHEMA = (Path(__file__).parent / "schema.sql").read_text()
@@ -30,6 +30,7 @@ class Frond:
     clock: Clock
     pool: asyncpg.Pool
     mcp: MCPServer
+    oauth: oauth.Provider
     http: Starlette
     telegram: Application
 
@@ -40,14 +41,16 @@ async def create_app(config: Config, clock: Clock = utc_now, bot: Bot | None = N
     async with asyncpg.create_pool(config.database_url) as pool:
         async with pool.acquire() as conn, conn.transaction():
             await conn.execute(SCHEMA)
-        mcp = MCPServer("frond")
+        provider = oauth.Provider(pool, clock)
+        mcp = MCPServer("frond", auth_server_provider=provider, auth=oauth.auth_settings(config))
         locations.register(mcp, pool, clock)
         plants.register(mcp, pool, clock, config.tz)
         schedules.register(mcp, pool, clock, config.tz)
         passkeys.register(mcp, pool, clock, config)
+        oauth.register(mcp, provider, pool, config)
         # Binding to all interfaces turns off the SDK's localhost-only Host check.
         http = mcp.streamable_http_app(host=HOST)
         builder = Application.builder()
         telegram = (builder.bot(bot) if bot else builder.token(config.telegram_token)).build()
         async with telegram:
-            yield Frond(config, clock, pool, mcp, http, telegram)
+            yield Frond(config, clock, pool, mcp, provider, http, telegram)

@@ -7,6 +7,7 @@ import os
 from datetime import datetime
 
 import cbor2
+from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 from telegram import Bot, Update
 from telegram.ext import Application
@@ -107,4 +108,25 @@ class SoftAuthenticator:
             "rawId": b64url(self.credential_id),
             "type": "public-key",
             "response": {"clientDataJSON": b64url(client_data), "attestationObject": b64url(attestation)},
+        }
+
+    def get(self, options: dict, origin: str) -> dict:
+        """navigator.credentials.get(): an assertion for JSON `options`, counting one more use of the credential."""
+        self.sign_count += 1
+        client_data = json.dumps({"type": "webauthn.get", "challenge": options["challenge"], "origin": origin}).encode()
+        auth_data = (
+            hashlib.sha256(options["rpId"].encode()).digest()
+            + bytes([0x05])  # user present, user verified
+            + self.sign_count.to_bytes(4)
+        )
+        signature = self.key.sign(auth_data + hashlib.sha256(client_data).digest(), ec.ECDSA(hashes.SHA256()))
+        return {
+            "id": b64url(self.credential_id),
+            "rawId": b64url(self.credential_id),
+            "type": "public-key",
+            "response": {
+                "clientDataJSON": b64url(client_data),
+                "authenticatorData": b64url(auth_data),
+                "signature": b64url(signature),
+            },
         }

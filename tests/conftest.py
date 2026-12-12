@@ -1,5 +1,6 @@
 import asyncio
 import os
+import uuid
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 
@@ -9,6 +10,7 @@ import pytest
 from fakes import FakeBot, FakeClock
 from mcp import Client
 from mcp.client.streamable_http import streamable_http_client
+from mcp.shared.auth import OAuthClientInformationFull
 
 from frond.app import create_app
 from frond.config import load_config
@@ -81,11 +83,22 @@ async def http(app):
         yield client
 
 
+async def access_token(app) -> str:
+    """An access token for a new client, issued directly (test_oauth.py covers the sign-in that leads to one).
+    It never expires, so tests can move the clock."""
+    client = OAuthClientInformationFull(client_id=str(uuid.uuid4()), redirect_uris=["https://client.example.com/cb"])
+    await app.oauth.register_client(client)
+    token = (await app.oauth.issue_tokens(client.client_id, [])).access_token
+    await app.pool.execute("UPDATE oauth_token SET access_expires_at = '9999-01-01' WHERE client_id = $1", client.client_id)
+    return token
+
+
 @asynccontextmanager
-async def mcp_client(app):
-    """An MCP client talking to the app's ASGI endpoint in-process, with no network."""
+async def mcp_client(app, token: str | None = None):
+    """An MCP client talking to the app's ASGI endpoint in-process, with no network, signed in with `token`."""
+    headers = {"Authorization": f"Bearer {token or await access_token(app)}"}
     async with app.http.router.lifespan_context(app.http):
-        async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app.http)) as http:
+        async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app.http), headers=headers) as http:
             async with Client(streamable_http_client("http://frond/mcp", http_client=http)) as client:
                 yield client
 

@@ -48,3 +48,30 @@ CREATE TABLE IF NOT EXISTS passkey (
     sign_count    bigint NOT NULL,
     created_at    timestamptz NOT NULL
 );
+
+-- OAuth for /mcp. Codes and tokens are stored only as SHA-256 hashes.
+CREATE TABLE IF NOT EXISTS oauth_client (
+    client_id  text PRIMARY KEY,
+    info       jsonb NOT NULL,  -- the SDK's OAuthClientInformationFull, as registered
+    created_at timestamptz NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS oauth_code (
+    code_hash                        bytea PRIMARY KEY,
+    client_id                        text NOT NULL REFERENCES oauth_client,
+    redirect_uri                     text NOT NULL,
+    redirect_uri_provided_explicitly boolean NOT NULL,
+    code_challenge                   text NOT NULL,
+    scopes                           text[] NOT NULL,
+    expires_at                       timestamptz NOT NULL
+);
+
+-- One row per issued pair: refreshing or revoking deletes the row, so both tokens stop working.
+CREATE TABLE IF NOT EXISTS oauth_token (
+    access_hash        bytea PRIMARY KEY,
+    refresh_hash       bytea NOT NULL UNIQUE,
+    client_id          text NOT NULL REFERENCES oauth_client,
+    scopes             text[] NOT NULL,
+    access_expires_at  timestamptz NOT NULL,
+    refresh_expires_at timestamptz NOT NULL
+);
