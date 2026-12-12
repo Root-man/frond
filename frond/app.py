@@ -10,7 +10,7 @@ from starlette.applications import Starlette
 from telegram import Bot
 from telegram.ext import Application
 
-from frond import locations, oauth, passkeys, plants, schedules
+from frond import digest, locations, oauth, passkeys, plants, schedules
 from frond.config import Config
 
 SCHEMA = (Path(__file__).parent / "schema.sql").read_text()
@@ -52,5 +52,9 @@ async def create_app(config: Config, clock: Clock = utc_now, bot: Bot | None = N
         http = mcp.streamable_http_app(host=HOST)
         builder = Application.builder()
         telegram = (builder.bot(bot) if bot else builder.token(config.telegram_token)).build()
+        telegram.job_queue.run_daily(
+            lambda context: digest.send(context.bot, pool, config, clock),
+            config.notify_time.replace(tzinfo=config.tz), name="digest",
+        )
         async with telegram:
             yield Frond(config, clock, pool, mcp, provider, http, telegram)
