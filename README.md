@@ -96,7 +96,7 @@ agent. Only what the code acts on is structured.
 | `location` | `id`, `name`, `deleted_at` | `light`, `humidity`, `notes` |
 | `plant` | `id`, `name`, `location_id` (nullable), `deleted_at` | `species`, `pot`, `size`, `health`, `notes` |
 | `journal` | `id`, `plant_id`, `written_at` | `text` |
-| `schedule` | `id`, `plant_id`, `action` (fixed list), `every_days` (> 0), `next_due` (date), `ends_on` (date) | `notes` (e.g. "until runoff, let top 3 cm dry") |
+| `schedule` | `id`, `plant_id`, `action` (fixed list), `every_days` (> 0), `next_due` (date), `ends_on` (date), `deleted_at` | `notes` (e.g. "until runoff, let top 3 cm dry") |
 | `care_log` | `id`, `schedule_id`, `at` (timestamp), `skipped` (bool), `by` (Telegram name) | — |
 
 Plus the auth tables: passkey credentials, OAuth clients and tokens.
@@ -115,8 +115,9 @@ rule. Unlike Planta, it is **seasonal**: a watering rhythm that suits July drown
 January, so every schedule ends and is replaced by a new one that Claude proposes.
 
 - A schedule has `every_days`, `next_due` and `ends_on`. Creating one sets `next_due` to a given
-  date or today, and `ends_on` to a given date or by default the last day of the current
-  meteorological season (end of February, May, August or November).
+  date or today, and `ends_on` to a given date or by default the last day of the meteorological
+  season that contains `next_due` (end of February, May, August or November), so a spring
+  schedule can be created in February.
 - ✅ or ⏭ at time T sets `next_due = date(T) + every_days` and writes a `care_log` row. "Today" and
   `date(T)` are in `FROND_TZ`. ⏭ is for when the task is not needed (the soil is still wet), so it
   moves the schedule without pretending it was done.

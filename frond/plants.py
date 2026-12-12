@@ -1,11 +1,13 @@
 from collections.abc import Callable
 from datetime import datetime
 from typing import TypedDict
+from zoneinfo import ZoneInfo
 
 import asyncpg
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
+from frond import schedules
 from frond.locations import ALIVE, clean_name, name_taken, not_found
 
 
@@ -26,6 +28,7 @@ class JournalEntry(TypedDict):
 
 class PlantWithJournal(Plant):
     journal: list[JournalEntry]
+    schedules: list[schedules.Schedule]
 
 
 def select(source: str = "plant") -> str:
@@ -45,7 +48,7 @@ async def location_id(conn, location: str) -> int | None:
     return found
 
 
-def register(mcp: MCPServer, pool: asyncpg.Pool, clock: Callable[[], datetime]) -> None:
+def register(mcp: MCPServer, pool: asyncpg.Pool, clock: Callable[[], datetime], tz: ZoneInfo) -> None:
     @mcp.tool()
     async def list_plants(location: str | None = None) -> list[Plant]:
         """List all plants, sorted by name; with `location`, only the plants there ("" for plants with no location)."""
@@ -59,7 +62,7 @@ def register(mcp: MCPServer, pool: asyncpg.Pool, clock: Callable[[], datetime]) 
 
     @mcp.tool()
     async def get_plant(name: str) -> PlantWithJournal:
-        """Get a plant by name (case-insensitive), with its journal, newest entry first."""
+        """Get a plant by name (case-insensitive), with its journal, newest entry first, and its active schedules."""
         name = clean_name(name, "plant")
         async with pool.acquire() as conn:
             row = await conn.fetchrow(f"{select()} WHERE lower(p.name) = lower($1) AND p.{ALIVE}", name)
@@ -70,7 +73,12 @@ def register(mcp: MCPServer, pool: asyncpg.Pool, clock: Callable[[], datetime]) 
                 WHERE lower(p.name) = lower($1) AND p.{ALIVE} ORDER BY j.written_at DESC, j.id DESC""",
                 name,
             )
-        return dict(row) | {"journal": [dict(r) for r in journal]}
+            active = await conn.fetch(
+                f"""{schedules.select()} WHERE lower(p.name) = lower($2) AND p.{ALIVE} AND s.{ALIVE} AND $1 <= s.ends_on
+                {schedules.ORDER}""",
+                clock().astimezone(tz).date(), name,
+            )
+        return dict(row) | {"journal": [dict(r) for r in journal], "schedules": [dict(r) for r in active]}
 
     @mcp.tool()
     async def add_journal_entry(plant: str, text: str) -> JournalEntry:

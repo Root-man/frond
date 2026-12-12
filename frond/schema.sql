@@ -29,3 +29,14 @@ CREATE TABLE IF NOT EXISTS journal (
     written_at timestamptz NOT NULL,
     text       text NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS schedule (
+    id         bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    plant_id   bigint NOT NULL REFERENCES plant,
+    action     text NOT NULL CHECK (action IN ('water', 'mist', 'clean', 'fertilize', 'repot', 'prune', 'rotate', 'inspect', 'other')),
+    every_days integer NOT NULL CHECK (every_days > 0),
+    next_due   date NOT NULL,
+    ends_on    date NOT NULL,
+    notes      text NOT NULL DEFAULT '',
+    deleted_at timestamptz
+);
