@@ -124,3 +124,24 @@ async def test_name_reusable_after_delete(mcp, db):
 @pytest.mark.parametrize("tool", ["update_location", "delete_location"])
 async def test_unknown_name_on_update_and_delete(mcp, tool):
     assert "There are no locations yet." in await error(mcp, tool, name="Kitchen")
+
+
+async def test_delete_waits_for_a_plant_being_moved_in(app, mcp, db):
+    """A plant placed in the location while delete_location runs must make the delete refuse, not be orphaned."""
+    import asyncio
+    await call(mcp, "create_location", name="Shelf")
+    await call(mcp, "create_plant", name="Dragon")
+    moving = db.transaction()
+    await moving.start()
+    # What update_plant does inside its transaction: lock the location (plants.location_id), then move the plant in.
+    shelf = await db.fetchval("SELECT id FROM location WHERE name = 'Shelf' FOR SHARE")
+
+    delete = asyncio.create_task(mcp.call_tool("delete_location", {"name": "Shelf"}))
+    await asyncio.sleep(0.3)
+    assert not delete.done()  # waiting for the lock
+    await db.execute("UPDATE plant SET location_id = $1", shelf)
+    await moving.commit()
+    result = await delete
+
+    assert result.is_error and "still has plants: Dragon" in result.content[0].text
+    assert await names(mcp) == ["Shelf"]

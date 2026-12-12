@@ -9,11 +9,14 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import Field
 
-from frond.locations import ALIVE, clean_name, not_found
+from frond.locations import ALIVE, clean_name, not_found, tool
 
 # Keep in step with the check constraint on schedule.action in schema.sql.
 Action = Literal["water", "mist", "clean", "fertilize", "repot", "prune", "rotate", "inspect", "other"]
-EveryDays = Annotated[int, Field(ge=1)]
+EveryDays = Annotated[int, Field(ge=1, le=366)]
+# Far enough from Python's year 9999 that next_due + every_days and the season end always fit in a date.
+Day = Annotated[date, Field(lt=date(9000, 1, 1))]
+Id = Annotated[int, Field(ge=1, le=2**63 - 1)]
 
 
 class Schedule(TypedDict):
@@ -55,11 +58,12 @@ def season_end(day: date) -> date:
     return date(year, month + 1, 1) - timedelta(days=1)
 
 
-def check(row, today: date) -> None:
-    if row["ends_on"] < today:
-        raise ToolError(f"ends_on ({row['ends_on']}) must not be before today ({today}).")
-    if row["next_due"] > row["ends_on"]:
-        raise ToolError(f"next_due ({row['next_due']}) must not be after ends_on ({row['ends_on']}).")
+def check(today: date, next_due: date | None, ends_on: date | None, schedule_ends_on: date) -> None:
+    """Check the dates the caller gave. A press may move next_due past ends_on: that is the season's last task done."""
+    if ends_on is not None and ends_on < today:
+        raise ToolError(f"ends_on ({ends_on}) must not be before today ({today}).")
+    if next_due is not None and next_due > schedule_ends_on:
+        raise ToolError(f"next_due ({next_due}) must not be after ends_on ({schedule_ends_on}).")
 
 
 def register(mcp: MCPServer, pool: asyncpg.Pool, clock: Callable[[], datetime], tz: ZoneInfo) -> None:
@@ -69,7 +73,7 @@ def register(mcp: MCPServer, pool: asyncpg.Pool, clock: Callable[[], datetime], 
     def gone(id: int) -> ToolError:
         return ToolError(f"No schedule with id {id}.")
 
-    @mcp.tool()
+    @tool(mcp)
     async def list_schedules(plant: str | None = None, include_ended: bool = False) -> list[ListedSchedule]:
         """List the schedules of one plant, or of all plants, sorted by plant name, then action, each with its last
         5 care log entries (✅ done or ⏭ skipped on Telegram), newest first.
@@ -96,13 +100,13 @@ def register(mcp: MCPServer, pool: asyncpg.Pool, clock: Callable[[], datetime], 
             log[entry["schedule_id"]].append({"at": entry["at"], "skipped": entry["skipped"], "by": entry["by"]})
         return [dict(r) | {"log": log[r["id"]]} for r in rows]
 
-    @mcp.tool()
+    @tool(mcp)
     async def create_schedule(
         plant: str,
         action: Action,
         every_days: EveryDays,
-        next_due: date | None = None,
-        ends_on: date | None = None,
+        next_due: Day | None = None,
+        ends_on: Day | None = None,
         notes: str = "",
     ) -> Schedule:
         """Create a schedule: do `action` for `plant` every `every_days` days, counted from the last time it was done.
@@ -111,7 +115,7 @@ def register(mcp: MCPServer, pool: asyncpg.Pool, clock: Callable[[], datetime], 
         now = today()
         next_due = next_due or now
         ends_on = ends_on or season_end(next_due)
-        check({"next_due": next_due, "ends_on": ends_on}, now)
+        check(now, next_due, ends_on, ends_on)
         async with pool.acquire() as conn:
             row = await conn.fetchrow(
                 f"""WITH changed AS (
@@ -124,17 +128,18 @@ def register(mcp: MCPServer, pool: asyncpg.Pool, clock: Callable[[], datetime], 
                 raise await not_found(conn, plant, "plant")
         return dict(row)
 
-    @mcp.tool()
+    @tool(mcp)
     async def update_schedule(
-        id: int,
+        id: Id,
         action: Action | None = None,
         every_days: EveryDays | None = None,
-        next_due: date | None = None,
-        ends_on: date | None = None,
+        next_due: Day | None = None,
+        ends_on: Day | None = None,
         notes: str | None = None,
     ) -> Schedule:
         """Update a schedule by id. Only the given fields change. A changed every_days counts from the last press:
-        next_due becomes that day + every_days (unless next_due is given), or stays as it is if it was never pressed."""
+        next_due becomes that day + every_days (unless next_due is given), or stays as it is if it was never pressed.
+        If that falls after ends_on, nothing more is due this season. An ended schedule is revived by a later ends_on."""
         now = today()
         async with pool.acquire() as conn, conn.transaction():
             row = await conn.fetchrow(
@@ -144,21 +149,22 @@ def register(mcp: MCPServer, pool: asyncpg.Pool, clock: Callable[[], datetime], 
                             SELECT (max(at) AT TIME ZONE $8)::date + $4 FROM care_log WHERE schedule_id = schedule.id
                         ) END, next_due),
                         ends_on = coalesce($6, ends_on), notes = coalesce($7, notes)
-                    WHERE id = $2 AND {ALIVE} RETURNING *
+                    WHERE id = $2 AND {ALIVE} AND plant_id IN (SELECT id FROM plant WHERE {ALIVE}) RETURNING *
                 ) {select("changed")}""",
                 now, id, action, every_days, next_due, ends_on, notes, tz.key,
             )
             if not row:
                 raise gone(id)
-            check(row, now)  # raising rolls the update back
+            check(now, next_due, ends_on, row["ends_on"])  # raising rolls the update back
         return dict(row)
 
-    @mcp.tool()
-    async def delete_schedule(id: int) -> Schedule:
+    @tool(mcp)
+    async def delete_schedule(id: Id) -> Schedule:
         """Delete a schedule by id. Its care log stays."""
         row = await pool.fetchrow(
             f"""WITH changed AS (
-                UPDATE schedule SET deleted_at = $3 WHERE id = $2 AND {ALIVE} RETURNING *
+                UPDATE schedule SET deleted_at = $3
+                WHERE id = $2 AND {ALIVE} AND plant_id IN (SELECT id FROM plant WHERE {ALIVE}) RETURNING *
             ) {select("changed")}""",
             today(), id, clock(),
         )

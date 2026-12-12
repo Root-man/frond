@@ -12,6 +12,7 @@ from frond.config import load_config
 
 ORIGIN = "https://frond.example.com"
 ENDPOINTS = [("GET", "/setup"), ("POST", "/setup/options"), ("POST", "/setup/verify")]
+TOKEN = {"X-Setup-Token": "s3cret"}
 
 
 @pytest.fixture
@@ -20,13 +21,13 @@ def env(env):
 
 
 async def options(http):
-    response = await http.post("/setup/options", params={"token": "s3cret"})
+    response = await http.post("/setup/options", headers=TOKEN)
     assert response.status_code == 200, response.text
     return response.json()
 
 
 async def verify(http, credential):
-    return await http.post("/setup/verify", params={"token": "s3cret"}, json=credential)
+    return await http.post("/setup/verify", headers=TOKEN, json=credential)
 
 
 async def register(http, authenticator):
@@ -44,22 +45,24 @@ async def test_setup_closed(db, env, clock, bot):
     async with create_app(load_config(env), clock, bot) as app:
         async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app.http), base_url="http://frond") as http:
             for method, path in ENDPOINTS:
-                assert (await http.request(method, path, params={"token": "s3cret"})).status_code == 404, path
+                assert (await http.request(method, path, headers=TOKEN)).status_code == 404, path
 
 
 @pytest.mark.parametrize("token", ["wrong", None])
 async def test_wrong_or_missing_token(http, db, token):
     credential = SoftAuthenticator().create(await options(http), ORIGIN)
-    params = {"token": token} if token else {}
+    headers = {"X-Setup-Token": token} if token else {}
 
-    for method, path in ENDPOINTS:
-        assert (await http.request(method, path, params=params, json=credential)).status_code == 403, path
+    for method, path in ENDPOINTS[1:]:  # the page itself holds no secret: it reads the token from its URL fragment
+        assert (await http.request(method, path, headers=headers, json=credential)).status_code == 403, path
+    # The old place, the query string, ends up in access logs: it no longer counts.
+    assert (await http.post("/setup/options", params={"token": "s3cret"})).status_code == 403
 
     assert await stored(db) == []
 
 
 async def test_page_served(http):
-    response = await http.get("/setup", params={"token": "s3cret"})
+    response = await http.get("/setup")
 
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/html")
@@ -132,5 +135,17 @@ async def test_expired_challenge(http, db, clock):
 
     response = await verify(http, credential)
 
+    assert response.status_code == 400
+    assert await stored(db) == []
+
+
+async def test_registration_requires_user_verification(http, db):
+    authenticator = SoftAuthenticator()
+    authenticator.verified = False
+    opts = await options(http)
+
+    response = await verify(http, authenticator.create(opts, ORIGIN))
+
+    assert opts["authenticatorSelection"]["userVerification"] == "required"
     assert response.status_code == 400
     assert await stored(db) == []

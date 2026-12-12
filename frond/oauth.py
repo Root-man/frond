@@ -3,6 +3,7 @@ import secrets
 import time
 from collections.abc import Callable
 from datetime import datetime, timedelta
+from html import escape
 from urllib.parse import urlsplit
 
 import asyncpg
@@ -11,6 +12,7 @@ from mcp.server.auth.provider import (
     AuthorizationCode,
     AuthorizationParams,
     RefreshToken,
+    RegistrationError,
     TokenError,
     construct_redirect_uri,
 )
@@ -22,7 +24,7 @@ from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse, R
 from webauthn import generate_authentication_options, verify_authentication_response
 from webauthn.helpers import options_to_json_dict, parse_authentication_credential_json
 from webauthn.helpers.exceptions import WebAuthnException
-from webauthn.helpers.structs import PublicKeyCredentialDescriptor
+from webauthn.helpers.structs import PublicKeyCredentialDescriptor, UserVerificationRequirement
 
 from frond.config import Config
 from frond.passkeys import CHALLENGE_TTL
@@ -30,6 +32,11 @@ from frond.passkeys import CHALLENGE_TTL
 CODE_TTL = timedelta(minutes=5)
 ACCESS_TTL = timedelta(hours=1)
 REFRESH_TTL = timedelta(days=90)
+# Registration and /authorize are open to anyone: these bound what a stranger can make frond keep.
+MAX_CLIENT_INFO = 8192  # bytes of registered metadata per client
+MAX_UNUSED_CLIENTS = 50  # clients holding no code or token; the oldest beyond this are dropped
+MAX_PENDING = 100  # sign-ins in progress; the oldest beyond this are dropped
+LOOPBACK = {"localhost", "127.0.0.1", "::1"}
 
 LOGIN_PAGE = """<!doctype html>
 <html lang="en">
@@ -37,6 +44,9 @@ LOGIN_PAGE = """<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>frond: sign in</title>
 <h1>Sign in to frond</h1>
+<p><strong>{client}</strong> asks for full access to your plants, locations and schedules.
+After you sign in, you are sent back to <strong>{redirect}</strong>.
+Sign in only if you started this from that app just now.</p>
 <button type="button" id="login">Sign in with a passkey</button>
 <form method="post" id="verify" hidden><input type="hidden" name="credential"></form>
 <p id="result" aria-live="polite"></p>
@@ -98,17 +108,32 @@ class Provider:
         return OAuthClientInformationFull.model_validate_json(info) if info else None
 
     async def register_client(self, client_info: OAuthClientInformationFull) -> None:
-        await self.pool.execute(
-            "INSERT INTO oauth_client (client_id, info, created_at) VALUES ($1, $2::jsonb, $3)",
-            client_info.client_id,
-            client_info.model_dump_json(),
-            self.clock(),
-        )
+        for uri in client_info.redirect_uris or []:
+            # Only where a code cannot be read by a third party: HTTPS, or plain HTTP to this machine (native apps).
+            if not (uri.scheme == "https" or (uri.scheme == "http" and uri.host.strip("[]") in LOOPBACK)):
+                raise RegistrationError("invalid_redirect_uri", f"{uri} is not https:// or http:// to localhost.")
+        info = client_info.model_dump_json()
+        if len(info) > MAX_CLIENT_INFO:
+            raise RegistrationError("invalid_client_metadata", f"Client metadata over {MAX_CLIENT_INFO} bytes.")
+        async with self.pool.acquire() as conn, conn.transaction():
+            await conn.execute(
+                "INSERT INTO oauth_client (client_id, info, created_at) VALUES ($1, $2::jsonb, $3)",
+                client_info.client_id, info, self.clock(),
+            )
+            await conn.execute(
+                """DELETE FROM oauth_client WHERE client_id IN (
+                    SELECT client_id FROM oauth_client c
+                    WHERE NOT EXISTS (SELECT 1 FROM oauth_token t WHERE t.client_id = c.client_id)
+                    AND NOT EXISTS (SELECT 1 FROM oauth_code o WHERE o.client_id = c.client_id)
+                    ORDER BY created_at DESC, client_id OFFSET $1
+                )""",
+                MAX_UNUSED_CLIENTS,
+            )
 
     async def authorize(self, client: OAuthClientInformationFull, params: AuthorizationParams) -> str:
         now = self.clock()
         for req, entry in list(self.pending.items()):
-            if now - entry["at"] > CHALLENGE_TTL:
+            if now - entry["at"] > CHALLENGE_TTL or len(self.pending) >= MAX_PENDING:  # oldest first
                 del self.pending[req]
         req = secrets.token_urlsafe(16)
         self.pending[req] = {"client_id": client.client_id, "params": params, "at": now}
@@ -116,6 +141,7 @@ class Provider:
 
     async def create_code(self, client_id: str, params: AuthorizationParams) -> str:
         code = secrets.token_urlsafe(32)
+        await self.pool.execute("DELETE FROM oauth_code WHERE expires_at <= $1", self.clock())
         await self.pool.execute(
             """INSERT INTO oauth_code (code_hash, client_id, redirect_uri, redirect_uri_provided_explicitly,
                                        code_challenge, scopes, expires_at)
@@ -151,6 +177,7 @@ class Provider:
 
     async def issue_tokens(self, client_id: str, scopes: list[str], db=None) -> OAuthToken:
         access, refresh, now = secrets.token_urlsafe(32), secrets.token_urlsafe(32), self.clock()
+        await (db or self.pool).execute("DELETE FROM oauth_token WHERE refresh_expires_at <= $1", now)
         await (db or self.pool).execute(
             """INSERT INTO oauth_token (access_hash, refresh_hash, client_id, scopes, access_expires_at, refresh_expires_at)
                VALUES ($1, $2, $3, $4, $5, $6)""",
@@ -235,7 +262,15 @@ def register(mcp: MCPServer, provider: Provider, pool: asyncpg.Pool, config: Con
 
     @mcp.custom_route("/login", methods=["GET"])
     async def login_page(request: Request) -> Response:
-        return HTMLResponse(LOGIN_PAGE)
+        if not (entry := pending(request)):
+            return bad("unknown or expired sign-in request. Start again from Claude.")
+        client = await provider.get_client(entry["client_id"])
+        redirect = urlsplit(str(entry["params"].redirect_uri))
+        # The redirect first: the client's name is chosen by whoever registered it and may contain "{redirect}".
+        return HTMLResponse(
+            LOGIN_PAGE.replace("{redirect}", escape(f"{redirect.scheme}://{redirect.netloc}"))
+            .replace("{client}", escape(client.client_name or "An unnamed app") if client else "A removed app")
+        )
 
     @mcp.custom_route("/login/options", methods=["POST"])
     async def login_options(request: Request) -> Response:
@@ -243,7 +278,9 @@ def register(mcp: MCPServer, provider: Provider, pool: asyncpg.Pool, config: Con
             return bad("unknown or expired sign-in request. Start again from Claude.")
         existing = await pool.fetch("SELECT credential_id FROM passkey")
         options = generate_authentication_options(
-            rp_id=rp_id, allow_credentials=[PublicKeyCredentialDescriptor(id=r["credential_id"]) for r in existing]
+            rp_id=rp_id,
+            allow_credentials=[PublicKeyCredentialDescriptor(id=r["credential_id"]) for r in existing],
+            user_verification=UserVerificationRequirement.REQUIRED,  # see passkeys.py
         )
         entry["challenge"] = options.challenge
         return JSONResponse(options_to_json_dict(options))
@@ -269,13 +306,14 @@ def register(mcp: MCPServer, provider: Provider, pool: asyncpg.Pool, config: Con
                 expected_origin=origin,
                 credential_public_key=passkey["public_key"],
                 credential_current_sign_count=passkey["sign_count"],
+                require_user_verification=True,
             )
         except (WebAuthnException, ValueError) as e:  # ValueError: malformed JSON or base64url
             return bad(str(e))
         await pool.execute(
             "UPDATE passkey SET sign_count = $1 WHERE credential_id = $2", verified.new_sign_count, credential.raw_id
         )
-        del provider.pending[request.query_params["req"]]
+        provider.pending.pop(request.query_params["req"], None)  # may have been dropped meanwhile (MAX_PENDING)
         params: AuthorizationParams = entry["params"]
         code = await provider.create_code(entry["client_id"], params)
         return RedirectResponse(construct_redirect_uri(str(params.redirect_uri), code=code, state=params.state), 303)

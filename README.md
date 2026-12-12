@@ -96,7 +96,7 @@ agent. Only what the code acts on is structured.
 | `location` | `id`, `name`, `deleted_at` | `light`, `humidity`, `notes` |
 | `plant` | `id`, `name`, `location_id` (nullable), `deleted_at` | `species`, `pot`, `size`, `health`, `notes` |
 | `journal` | `id`, `plant_id`, `written_at` | `text` |
-| `schedule` | `id`, `plant_id`, `action` (fixed list), `every_days` (> 0), `next_due` (date), `ends_on` (date), `deleted_at` | `notes` (e.g. "until runoff, let top 3 cm dry") |
+| `schedule` | `id`, `plant_id`, `action` (fixed list), `every_days` (1–366), `next_due` (date), `ends_on` (date), `deleted_at` | `notes` (e.g. "until runoff, let top 3 cm dry") |
 | `care_log` | `id`, `schedule_id`, `at` (timestamp), `skipped` (bool), `by` (Telegram name) | — |
 
 Plus the auth tables: passkey credentials, OAuth clients and tokens.
@@ -105,7 +105,8 @@ Plus the auth tables: passkey credentials, OAuth clients and tokens.
   the digest, and its history stays. A location cannot be deleted while it has a plant that is
   not deleted.
 - **Unique names.** `name` is unique among the plants that are not deleted, and the same for
-  locations (partial unique indexes), so Claude can refer to them by name.
+  locations (partial unique indexes), so Claude can refer to them by name. Names are at most 50
+  characters with no line breaks or other control characters, since each is one line of the digest.
 - **Health** holds the current state; the **journal** holds how it got there.
 
 ## Schedules
@@ -123,7 +124,9 @@ January, so every schedule ends and is replaced by a new one that Claude propose
   moves the schedule without pretending it was done.
 - A task that is neither done nor skipped stays due: it is listed as overdue, with how many days
   late, in every digest until it is pressed. So doing it late moves every later occurrence.
-- Changing `every_days` takes effect from the last press.
+- Changing `every_days` takes effect from the last press. If that lands after `ends_on`, nothing
+  more is due this season; a press can do the same, which is how a season's last task ends.
+- An ended schedule can still be edited; a later `ends_on` revives it.
 - A schedule is active while `today <= ends_on`. What is due is
   `next_due <= today <= ends_on`.
 
@@ -138,11 +141,14 @@ partner can press buttons too); updates from any other chat are ignored. It does
 - **Digest**, once a day at `FROND_NOTIFY_TIME`: tasks due today or overdue, grouped by location,
   each with ✅ and ⏭. If nothing is due, nothing is sent.
 - **Pressing a button** records the press with the current timestamp and the presser's name, then
-  edits the message: the line is struck through and its buttons removed. A second press on the
-  same line does nothing. A button for a schedule that was deleted in the meantime answers "gone".
+  edits the message: the line is struck through and its buttons removed. A press on a line that is
+  no longer due (the same overdue task was pressed in another day's digest, or Claude rescheduled
+  it) logs nothing, answers "no longer due" and strikes the line. A button for a schedule that was
+  deleted in the meantime answers "gone".
 - **Season-end notice:** schedules whose `ends_on` was yesterday are listed in one separate
   message, e.g. *"Winter schedules ended: Dragon (water), Fern (mist, water). Ask Claude for new
-  ones."*
+  ones."* A schedule already followed by a later one for the same plant and action is left out. The
+  notice is sent even if the digest fails.
 
 If the pod is down at the digest time, that day's digest and notice are not sent. Overdue tasks
 appear again the next day.
@@ -151,11 +157,17 @@ appear again the next day.
 
 - **MCP** is protected by OAuth 2.1, as remote MCP connectors require. When you add frond as a
   custom connector in Claude, Claude registers itself (dynamic client registration) and sends
-  you to frond's `/login` page. You sign in with a **passkey**, and Claude gets an access token
+  you to frond's `/login` page, which names the app asking and the site the sign-in returns to:
+  sign in only when that is Claude and you just started it, since anyone can register an app and
+  send you a link. You sign in with a **passkey**, and Claude gets an access token
   plus a refresh token. Clients and tokens are stored in Postgres, so a restart does not
-  disconnect Claude. To revoke access, remove the connector in Claude.
-- **No passwords, one user.** `/setup` registers a passkey while `FROND_SETUP_TOKEN` is set
-  and the request carries it; every use adds one more passkey. Unset the token to close setup.
+  disconnect Claude. To revoke access, remove the connector in Claude. Registered redirect URIs
+  must be `https://`, or `http://` to localhost. Registration is open to anyone, so frond keeps
+  at most 50 clients that never signed in (dropping the oldest) and 100 sign-ins in progress.
+- **No passwords, one user.** `/setup#token=<FROND_SETUP_TOKEN>` registers a passkey while the
+  token is set; every use adds one more passkey. The token is in the fragment, which the browser
+  does not send, so it stays out of access logs. Unset the token to close setup. Passkeys must
+  verify who holds them (PIN or biometrics), since the passkey is the only factor.
   If you lose your passkey, set a new token and register another.
 
 Passkeys are bound to the hostname (`FROND_PUBLIC_URL`). Changing the hostname means registering

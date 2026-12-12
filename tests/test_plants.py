@@ -146,3 +146,24 @@ async def test_location_with_only_deleted_plants_can_be_deleted(mcp):
     await call(mcp, "delete_location", name="Shelf")
 
     assert await call(mcp, "list_locations") == []
+
+
+async def test_names_without_control_characters_and_short(mcp):
+    await call(mcp, "create_location", name="Shelf")
+
+    assert "line breaks" in await error(mcp, "create_plant", name="Evil\nname")
+    assert "line breaks" in await error(mcp, "create_location", name="Tab\there")
+    assert "line breaks" in await error(mcp, "update_location", name="Shelf", new_name="A\rB")
+    assert "at most 50 characters" in await error(mcp, "create_plant", name="A" * 51)
+    assert await call(mcp, "create_plant", name="👩‍🌾 " + "A" * 46)  # emoji joiners are not control characters
+    assert await names(mcp) == ["👩‍🌾 " + "A" * 46]
+
+
+async def test_duplicate_name_in_a_location(mcp):
+    """create_plant and update_plant run in a transaction now; the duplicate-name answer must survive its abort."""
+    await call(mcp, "create_location", name="Shelf")
+    await call(mcp, "create_plant", name="Dragon", location="Shelf")
+    await call(mcp, "create_plant", name="Fern", location="Shelf")
+
+    assert 'A plant named "Dragon" already exists.' in await error(mcp, "create_plant", name="dragon", location="Shelf")
+    assert 'A plant named "Dragon" already exists.' in await error(mcp, "update_plant", name="Fern", new_name="DRAGON")

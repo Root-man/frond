@@ -49,11 +49,15 @@ async def send(bot: Bot, pool: asyncpg.Pool, config: Config, clock: Callable[[],
 
 
 async def notice(bot: Bot, pool: asyncpg.Pool, config: Config, clock: Callable[[], datetime]) -> None:
-    """Send one plain message naming the plants and actions whose schedules ended yesterday, if any."""
+    """Send one plain message naming the plants and actions whose schedules ended yesterday, if any.
+    A schedule already followed by one for the same plant and action (made ahead of the season) is left out."""
     yesterday = clock().astimezone(config.tz).date() - timedelta(days=1)
     rows = await pool.fetch(
         f"""SELECT p.name, string_agg(DISTINCT s.action, ', ' ORDER BY s.action) AS actions
         FROM schedule s JOIN plant p ON p.id = s.plant_id WHERE s.{ALIVE} AND p.{ALIVE} AND s.ends_on = $1
+        AND NOT EXISTS (
+            SELECT 1 FROM schedule n WHERE n.plant_id = s.plant_id AND n.action = s.action AND n.{ALIVE} AND n.ends_on > $1
+        )
         GROUP BY p.id ORDER BY lower(p.name)""",
         yesterday,
     )
@@ -66,7 +70,8 @@ async def notice(bot: Bot, pool: asyncpg.Pool, config: Config, clock: Callable[[
 
 async def press(update: Update, pool: asyncpg.Pool, config: Config, clock: Callable[[], datetime]) -> None:
     """Handle ✅ (d:<schedule_id>:<YYYYMMDD next_due>) or ⏭ (s:…): log it, move the schedule, strike the line through.
-    Only the press whose next_due still matches moves the schedule, so repeated or concurrent presses log once."""
+    Only the press whose next_due still matches moves the schedule, so repeated or concurrent presses log once.
+    A line that no longer matches (pressed in another digest, or rescheduled) is struck too, answered "no longer due"."""
     query = update.callback_query
     if update.effective_chat is None or update.effective_chat.id != config.telegram_chat_id:
         return await query.answer()
@@ -85,15 +90,15 @@ async def press(update: Update, pool: asyncpg.Pool, config: Config, clock: Calla
             f"SELECT 1 FROM schedule s JOIN plant p ON p.id = s.plant_id WHERE s.id = $1 AND s.{ALIVE} AND p.{ALIVE}",
             int(id),
         )
-    await query.answer("gone" if gone else None)
-    if logged or gone:
-        await strike(query)
+    await query.answer(None if logged else "gone" if gone else "no longer due")
+    await strike(query)
 
 
 async def strike(query) -> None:
     """Strike the pressed task's line through and remove its keyboard row. Struck lines are left out of the count,
     so the line of keyboard row i is the i-th task line not struck through yet; gone lines are struck too, to keep that."""
-    message, keyboard = query.message, query.message.reply_markup.inline_keyboard
+    message = query.message
+    keyboard = message.reply_markup.inline_keyboard if message.reply_markup else ()
     row = next((i for i, r in enumerate(keyboard) if query.data in (b.callback_data for b in r)), None)
     if row is None:  # a stale client's press on a line already struck
         return

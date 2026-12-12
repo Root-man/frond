@@ -74,7 +74,7 @@ async def test_press_date_is_in_frond_tz(digest, db, clock):
 
 
 @pytest.mark.parametrize("again", ["d:1:20261212", "s:1:20261212"])
-async def test_second_press_does_nothing(digest, db, bot, again):
+async def test_second_press_changes_nothing(digest, db, bot, again):
     await digest("d:1:20261212")
 
     await digest(again, "Bob")
@@ -82,7 +82,7 @@ async def test_second_press_does_nothing(digest, db, bot, again):
     assert len(await log(db)) == 1
     assert await next_due(db) == "2026-12-22"
     assert len(bot.edited) == 1
-    assert [a.get("text") for a in bot.answered] == [None, None]
+    assert [a.get("text") for a in bot.answered] == [None, "no longer due"]
 
 
 async def test_concurrent_presses(digest, db):
@@ -160,3 +160,23 @@ async def test_explicit_next_due_wins(digest, mcp, clock):
     clock.at = NOW
 
     assert (await call(mcp, "update_schedule", id=1, every_days=5, next_due="2026-12-30"))["next_due"] == "2026-12-30"
+
+
+async def test_overdue_line_pressed_in_another_digest(app, mcp, bot, db, clock):
+    """An overdue task is in every day's digest; done from one, its line in the other is struck on press."""
+    from datetime import timedelta
+    await plant(mcp, "Dragon")
+    await schedule(mcp, "Dragon", every_days=10, next_due="2026-12-12")
+    await run_digest(app)
+    clock.at += timedelta(days=1)
+    await run_digest(app)
+    yesterday, today = bot.messages
+    chat = app.config.telegram_chat_id
+
+    await bot.press(app.telegram, chat, yesterday, "d:1:20261212", "Ann")
+    await bot.press(app.telegram, chat, today, "d:1:20261212", "Bob")
+
+    assert [e["by"] for e in await log(db)] == ["Ann"]
+    assert [a.get("text") for a in bot.answered] == [None, "no longer due"]
+    assert bot.edited[-1]["text"] == "🌿 No location\n<s>💧 Water Dragon (1 day late)</s>"
+    assert buttons(bot.edited[-1]) == []

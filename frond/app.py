@@ -1,3 +1,4 @@
+import logging
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -53,8 +54,11 @@ async def create_app(config: Config, clock: Clock = utc_now, bot: Bot | None = N
         builder = Application.builder()
         telegram = (builder.bot(bot) if bot else builder.token(config.telegram_token)).build()
         async def daily(context):
-            await digest.send(context.bot, pool, config, clock)
-            await digest.notice(context.bot, pool, config, clock)
+            for job in (digest.send, digest.notice):  # one failing must not cost the other its message
+                try:
+                    await job(context.bot, pool, config, clock)
+                except Exception:
+                    logging.exception("daily %s failed", job.__name__)
 
         telegram.job_queue.run_daily(
             daily,
