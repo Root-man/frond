@@ -1,5 +1,5 @@
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timedelta
 from html import escape
 from itertools import groupby
 
@@ -9,12 +9,13 @@ from telegram.constants import ParseMode
 
 from frond.config import Config
 from frond.locations import ALIVE
-from frond.schedules import select
+from frond.schedules import season_end, select
 
 EMOJI = {
     "water": "💧", "mist": "🌫️", "clean": "🧽", "fertilize": "🧪", "repot": "🪴",
     "prune": "✂️", "rotate": "🔄", "inspect": "🔍", "other": "📝",
 }
+SEASONS = {2: "Winter", 5: "Spring", 8: "Summer", 11: "Autumn"}  # by the month of the season's last day
 
 
 async def send(bot: Bot, pool: asyncpg.Pool, config: Config, clock: Callable[[], datetime]) -> None:
@@ -45,6 +46,22 @@ async def send(bot: Bot, pool: asyncpg.Pool, config: Config, clock: Callable[[],
         config.telegram_chat_id, "\n\n".join(groups), parse_mode=ParseMode.HTML,
         reply_markup=InlineKeyboardMarkup(keyboard),
     )
+
+
+async def notice(bot: Bot, pool: asyncpg.Pool, config: Config, clock: Callable[[], datetime]) -> None:
+    """Send one plain message naming the plants and actions whose schedules ended yesterday, if any."""
+    yesterday = clock().astimezone(config.tz).date() - timedelta(days=1)
+    rows = await pool.fetch(
+        f"""SELECT p.name, string_agg(DISTINCT s.action, ', ' ORDER BY s.action) AS actions
+        FROM schedule s JOIN plant p ON p.id = s.plant_id WHERE s.{ALIVE} AND p.{ALIVE} AND s.ends_on = $1
+        GROUP BY p.id ORDER BY lower(p.name)""",
+        yesterday,
+    )
+    if not rows:
+        return
+    heading = f"{SEASONS[yesterday.month]} schedules" if season_end(yesterday) == yesterday else "Schedules"
+    plants = ", ".join(f"{r['name']} ({r['actions']})" for r in rows)
+    await bot.send_message(config.telegram_chat_id, f"{heading} ended: {plants}. Ask Claude for new ones.")
 
 
 async def press(update: Update, pool: asyncpg.Pool, config: Config, clock: Callable[[], datetime]) -> None:

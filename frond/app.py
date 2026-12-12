@@ -52,8 +52,12 @@ async def create_app(config: Config, clock: Clock = utc_now, bot: Bot | None = N
         http = mcp.streamable_http_app(host=HOST)
         builder = Application.builder()
         telegram = (builder.bot(bot) if bot else builder.token(config.telegram_token)).build()
+        async def daily(context):
+            await digest.send(context.bot, pool, config, clock)
+            await digest.notice(context.bot, pool, config, clock)
+
         telegram.job_queue.run_daily(
-            lambda context: digest.send(context.bot, pool, config, clock),
+            daily,
             config.notify_time.replace(tzinfo=config.tz), name="digest",
         )
         telegram.add_handler(CallbackQueryHandler(

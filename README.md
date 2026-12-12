@@ -141,7 +141,7 @@ partner can press buttons too); updates from any other chat are ignored. It does
   edits the message: the line is struck through and its buttons removed. A second press on the
   same line does nothing. A button for a schedule that was deleted in the meantime answers "gone".
 - **Season-end notice:** schedules whose `ends_on` was yesterday are listed in one separate
-  message, e.g. *"Winter schedules ended: Dragon (water), Fern (water, mist). Ask Claude for new
+  message, e.g. *"Winter schedules ended: Dragon (water), Fern (mist, water). Ask Claude for new
   ones."*
 
 If the pod is down at the digest time, that day's digest and notice are not sent. Overdue tasks
