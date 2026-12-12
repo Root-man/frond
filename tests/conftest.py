@@ -85,5 +85,19 @@ async def mcp_client(app):
 
 @pytest.fixture
 async def mcp(app):
-    async with mcp_client(app) as client:
-        yield client
+    # The client's cancel scopes must be entered and exited in one task, but pytest-asyncio runs fixture setup
+    # and teardown in different tasks, so the client lives in a task of its own.
+    opened, close = asyncio.Future(), asyncio.Event()
+
+    async def hold():
+        async with mcp_client(app) as client:
+            opened.set_result(client)
+            await close.wait()
+
+    task = asyncio.create_task(hold())
+    await asyncio.wait([opened, task], return_when=asyncio.FIRST_COMPLETED)
+    if not opened.done():
+        task.result()  # raises the error that stopped the client from opening
+    yield opened.result()
+    close.set()
+    await task

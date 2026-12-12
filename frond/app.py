@@ -10,6 +10,7 @@ from starlette.applications import Starlette
 from telegram import Bot
 from telegram.ext import Application
 
+from frond import locations
 from frond.config import Config
 
 SCHEMA = (Path(__file__).parent / "schema.sql").read_text()
@@ -40,6 +41,7 @@ async def create_app(config: Config, clock: Clock = utc_now, bot: Bot | None = N
         async with pool.acquire() as conn, conn.transaction():
             await conn.execute(SCHEMA)
         mcp = MCPServer("frond")
+        locations.register(mcp, pool, clock)
         # Binding to all interfaces turns off the SDK's localhost-only Host check.
         http = mcp.streamable_http_app(host=HOST)
         builder = Application.builder()
