@@ -40,3 +40,11 @@ CREATE TABLE IF NOT EXISTS schedule (
     notes      text NOT NULL DEFAULT '',
     deleted_at timestamptz
 );
+
+CREATE TABLE IF NOT EXISTS passkey (
+    id            bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    credential_id bytea NOT NULL UNIQUE,
+    public_key    bytea NOT NULL,
+    sign_count    bigint NOT NULL,
+    created_at    timestamptz NOT NULL
+);

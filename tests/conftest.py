@@ -74,6 +74,13 @@ async def app(db, config, clock, bot):
         yield app
 
 
+@pytest.fixture
+async def http(app):
+    """An HTTP client for the app's ASGI endpoint, in-process."""
+    async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app.http), base_url="http://frond") as client:
+        yield client
+
+
 @asynccontextmanager
 async def mcp_client(app):
     """An MCP client talking to the app's ASGI endpoint in-process, with no network."""
