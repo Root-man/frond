@@ -1,0 +1,14 @@
+# Local development only. In production, DATABASE_URL points at a real Postgres.
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: frond
+      POSTGRES_PASSWORD: frond
+      POSTGRES_DB: frond
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+volumes:
+  pgdata:

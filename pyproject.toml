@@ -1,0 +1,16 @@
+[project]
+name = "frond"
+version = "0.0.0"
+description = "Houseplant care: MCP server and Telegram reminders"
+requires-python = ">=3.13"
+dependencies = [
+  "mcp>=2.3",
+  "asyncpg>=0.32",
+  "python-telegram-bot[job-queue]>=22",
+  "webauthn>=3.0",
+  "uvicorn>=0.56",
+]
+
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
