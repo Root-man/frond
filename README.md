@@ -204,9 +204,7 @@ the first change to an existing table needs one.
 ## Deployment
 
 - **Image:** `ghcr.io/<owner>/frond:<version>`, built and pushed by GitHub Actions on a tag `v*`
-  (`v0.1.0` → `0.1.0`), after the tests and a smoke test of the image pass. The smoke test starts
-  the real bot, so it needs a separate **test bot**'s token in the repo secret
-  `FROND_TEST_TELEGRAM_TOKEN`; never the production bot's, since two pollers on one token conflict.
+  (`v0.1.0` → `0.1.0`), after the tests pass and the image is checked to run as non-root.
 - **One replica**, replaced rather than rolled (see Architecture).
 - **Database:** any Postgres; frond needs one database and a role that owns it, passed as
   `DATABASE_URL`. It does not care whether the server is shared with other apps. Backups are the
