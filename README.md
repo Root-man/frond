@@ -178,9 +178,11 @@ All from environment variables:
 
 ```sh
 docker compose up -d          # Postgres 17 on localhost:5432, user/password/db: frond
-python -m venv .venv && .venv/bin/pip install -e .
+python -m venv .venv && .venv/bin/pip install -e '.[test]'
 export DATABASE_URL=postgresql://frond:frond@localhost:5432/frond
 export FROND_PUBLIC_URL=http://localhost:8000   # browsers allow passkeys on http://localhost
+.venv/bin/python -m frond
+.venv/bin/pytest              # uses a separate frond_test database on the same Postgres
 ```
 
 The schema is created at startup (`CREATE TABLE IF NOT EXISTS`). There is no migration tool until
@@ -229,4 +231,5 @@ the first change to an existing table needs one.
 
 ## Status
 
-Scaffold only: this README, `pyproject.toml` and `compose.yaml`. Nothing is implemented yet.
+App skeleton (#1): config, schema at startup, `/mcp` with no tools yet, and the Telegram bot
+polling with no handlers. The test harness lives in `tests/`.
