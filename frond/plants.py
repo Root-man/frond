@@ -8,7 +8,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 from frond import schedules
-from frond.locations import ALIVE, clean_name, name_taken, not_found
+from frond.locations import ALIVE, clean_name, name_taken, not_found, tool
 
 
 class Plant(TypedDict):
@@ -38,18 +38,21 @@ def select(source: str = "plant") -> str:
 
 
 async def location_id(conn, location: str) -> int | None:
-    """The id of a location by name; "" means no location."""
+    """The id of a location by name; "" means no location. Inside a transaction, the location stays undeleted until it
+    ends (FOR SHARE waits for, and blocks, delete_location's FOR UPDATE)."""
     location = location.strip()
     if not location:
         return None
-    found = await conn.fetchval(f"SELECT id FROM location WHERE lower(name) = lower($1) AND {ALIVE}", location)
+    found = await conn.fetchval(
+        f"SELECT id FROM location WHERE lower(name) = lower($1) AND {ALIVE} FOR SHARE", location
+    )
     if found is None:
         raise await not_found(conn, location)
     return found
 
 
 def register(mcp: MCPServer, pool: asyncpg.Pool, clock: Callable[[], datetime], tz: ZoneInfo) -> None:
-    @mcp.tool()
+    @tool(mcp)
     async def list_plants(location: str | None = None) -> list[Plant]:
         """List all plants, sorted by name; with `location`, only the plants there ("" for plants with no location)."""
         async with pool.acquire() as conn:
@@ -60,7 +63,7 @@ def register(mcp: MCPServer, pool: asyncpg.Pool, clock: Callable[[], datetime], 
             )
         return [dict(r) for r in rows]
 
-    @mcp.tool()
+    @tool(mcp)
     async def get_plant(name: str) -> PlantWithJournal:
         """Get a plant by name (case-insensitive), with its journal, newest entry first, and its active schedules."""
         name = clean_name(name, "plant")
@@ -80,7 +83,7 @@ def register(mcp: MCPServer, pool: asyncpg.Pool, clock: Callable[[], datetime], 
             )
         return dict(row) | {"journal": [dict(r) for r in journal], "schedules": [dict(r) for r in active]}
 
-    @mcp.tool()
+    @tool(mcp)
     async def add_journal_entry(plant: str, text: str) -> JournalEntry:
         """Add a dated note to a plant's journal. Entries cannot be edited or deleted: correct one with a new entry."""
         plant = clean_name(plant, "plant")
@@ -97,7 +100,7 @@ def register(mcp: MCPServer, pool: asyncpg.Pool, clock: Callable[[], datetime], 
                 raise await not_found(conn, plant, "plant")
         return dict(row)
 
-    @mcp.tool()
+    @tool(mcp)
     async def create_plant(
         name: str,
         location: str = "",
@@ -109,9 +112,9 @@ def register(mcp: MCPServer, pool: asyncpg.Pool, clock: Callable[[], datetime], 
     ) -> Plant:
         """Create a plant, optionally in a location (by name). species, pot, size, health and notes are free text."""
         name = clean_name(name, "plant")
-        async with pool.acquire() as conn:
-            loc = await location_id(conn, location)
-            try:
+        try:
+            async with pool.acquire() as conn, conn.transaction():
+                loc = await location_id(conn, location)
                 row = await conn.fetchrow(
                     f"""WITH changed AS (
                         INSERT INTO plant (name, location_id, species, pot, size, health, notes)
@@ -119,11 +122,11 @@ def register(mcp: MCPServer, pool: asyncpg.Pool, clock: Callable[[], datetime], 
                     ) {select("changed")}""",
                     name, loc, species, pot, size, health, notes,
                 )
-            except asyncpg.UniqueViolationError:
-                raise await name_taken(conn, name, "plant") from None
+        except asyncpg.UniqueViolationError:  # outside the transaction, which the violation aborted
+            raise await name_taken(pool, name, "plant") from None
         return dict(row)
 
-    @mcp.tool()
+    @tool(mcp)
     async def update_plant(
         name: str,
         new_name: str | None = None,
@@ -138,9 +141,9 @@ def register(mcp: MCPServer, pool: asyncpg.Pool, clock: Callable[[], datetime], 
         name = clean_name(name, "plant")
         if new_name is not None:
             new_name = clean_name(new_name, "plant")
-        async with pool.acquire() as conn:
-            loc = await location_id(conn, location) if location is not None else None
-            try:
+        try:
+            async with pool.acquire() as conn, conn.transaction():
+                loc = await location_id(conn, location) if location is not None else None
                 row = await conn.fetchrow(
                     f"""WITH changed AS (
                         UPDATE plant SET name = coalesce($2, name),
@@ -151,13 +154,13 @@ def register(mcp: MCPServer, pool: asyncpg.Pool, clock: Callable[[], datetime], 
                     ) {select("changed")}""",
                     name, new_name, location is not None, loc, species, pot, size, health, notes,
                 )
-            except asyncpg.UniqueViolationError:
-                raise await name_taken(conn, new_name, "plant") from None
-            if not row:
-                raise await not_found(conn, name, "plant")
+                if not row:
+                    raise await not_found(conn, name, "plant")
+        except asyncpg.UniqueViolationError:  # outside the transaction, which the violation aborted
+            raise await name_taken(pool, new_name, "plant") from None
         return dict(row)
 
-    @mcp.tool()
+    @tool(mcp)
     async def delete_plant(name: str) -> Plant:
         """Delete a plant found by name. Its history stays; its name can then be reused."""
         name = clean_name(name, "plant")

@@ -127,6 +127,7 @@ class SoftAuthenticator:
         self.credential_id = os.urandom(16)
         self.key = ec.generate_private_key(ec.SECP256R1())
         self.sign_count = 0
+        self.verified = True  # False: a key that only checks presence (a touch), not who holds it
 
     def create(self, options: dict, origin: str) -> dict:
         """navigator.credentials.create(): a registration credential (attestation "none") for JSON `options`."""
@@ -135,7 +136,7 @@ class SoftAuthenticator:
         cose_key = cbor2.dumps({1: 2, 3: -7, -1: 1, -2: numbers.x.to_bytes(32), -3: numbers.y.to_bytes(32)})
         auth_data = (
             hashlib.sha256(options["rp"]["id"].encode()).digest()
-            + bytes([0x45])  # user present, user verified, attested credential data included
+            + bytes([0x45 if self.verified else 0x41])  # user present, (user verified,) attested credential data
             + self.sign_count.to_bytes(4)
             + bytes(16)  # AAGUID
             + len(self.credential_id).to_bytes(2)
@@ -156,7 +157,7 @@ class SoftAuthenticator:
         client_data = json.dumps({"type": "webauthn.get", "challenge": options["challenge"], "origin": origin}).encode()
         auth_data = (
             hashlib.sha256(options["rpId"].encode()).digest()
-            + bytes([0x05])  # user present, user verified
+            + bytes([0x05 if self.verified else 0x01])  # user present, (user verified)
             + self.sign_count.to_bytes(4)
         )
         signature = self.key.sign(auth_data + hashlib.sha256(client_data).digest(), ec.ECDSA(hashes.SHA256()))

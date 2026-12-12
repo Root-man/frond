@@ -10,7 +10,11 @@ from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse, R
 from webauthn import generate_registration_options, verify_registration_response
 from webauthn.helpers import options_to_json_dict, parse_client_data_json, parse_registration_credential_json
 from webauthn.helpers.exceptions import WebAuthnException
-from webauthn.helpers.structs import PublicKeyCredentialDescriptor
+from webauthn.helpers.structs import (
+    AuthenticatorSelectionCriteria,
+    PublicKeyCredentialDescriptor,
+    UserVerificationRequirement,
+)
 
 from frond.config import Config
 
@@ -27,16 +31,18 @@ SETUP_PAGE = """<!doctype html>
 <p id="result" aria-live="polite"></p>
 <script>
 const result = document.getElementById("result");
+// The token is in the fragment (/setup#token=…), which the browser never sends, so it stays out of access logs.
+const headers = {"X-Setup-Token": new URLSearchParams(location.hash.slice(1)).get("token") || ""};
 document.getElementById("register").onclick = async () => {
   result.textContent = "Waiting for the passkey…";
   try {
-    const options = await fetch("/setup/options" + location.search, {method: "POST"});
+    const options = await fetch("/setup/options", {method: "POST", headers});
     if (!options.ok) throw new Error(await options.text());
     const publicKey = PublicKeyCredential.parseCreationOptionsFromJSON(await options.json());
     const credential = await navigator.credentials.create({publicKey});
-    const verify = await fetch("/setup/verify" + location.search, {
+    const verify = await fetch("/setup/verify", {
       method: "POST",
-      headers: {"Content-Type": "application/json"},
+      headers: {...headers, "Content-Type": "application/json"},
       body: JSON.stringify(credential.toJSON()),
     });
     result.textContent = await verify.text();
@@ -59,14 +65,14 @@ def register(mcp: MCPServer, pool: asyncpg.Pool, clock: Callable[[], datetime], 
     challenges: dict[bytes, datetime] = {}
 
     def forbidden(request: Request) -> Response | None:
-        token = request.query_params.get("token", "")
+        token = request.headers.get("x-setup-token", "")
         if not hmac.compare_digest(token.encode(), config.setup_token.encode()):
             return PlainTextResponse("Wrong or missing setup token.", status_code=403)
         return None
 
     @mcp.custom_route("/setup", methods=["GET"])
     async def setup_page(request: Request) -> Response:
-        return forbidden(request) or HTMLResponse(SETUP_PAGE)
+        return HTMLResponse(SETUP_PAGE)  # holds no secret; the token is checked on the two POSTs
 
     @mcp.custom_route("/setup/options", methods=["POST"])
     async def setup_options(request: Request) -> Response:
@@ -79,6 +85,8 @@ def register(mcp: MCPServer, pool: asyncpg.Pool, clock: Callable[[], datetime], 
             user_id=USER_ID,
             user_name="frond",
             exclude_credentials=[PublicKeyCredentialDescriptor(id=r["credential_id"]) for r in existing],
+            # A passkey is the only factor, so it must check who holds it (PIN or biometrics), not only a touch.
+            authenticator_selection=AuthenticatorSelectionCriteria(user_verification=UserVerificationRequirement.REQUIRED),
         )
         now = clock()
         for challenge, issued_at in list(challenges.items()):
@@ -98,7 +106,11 @@ def register(mcp: MCPServer, pool: asyncpg.Pool, clock: Callable[[], datetime], 
             if issued_at is None or clock() - issued_at > CHALLENGE_TTL:
                 raise WebAuthnException("Unknown, used or expired challenge. Press the button again.")
             verified = verify_registration_response(
-                credential=credential, expected_challenge=challenge, expected_rp_id=rp_id, expected_origin=origin
+                credential=credential,
+                expected_challenge=challenge,
+                expected_rp_id=rp_id,
+                expected_origin=origin,
+                require_user_verification=True,
             )
         except (WebAuthnException, ValueError) as e:  # ValueError: malformed base64url
             return PlainTextResponse(f"Registration failed: {e}", status_code=400)

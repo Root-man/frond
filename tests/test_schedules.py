@@ -150,7 +150,8 @@ async def test_update(mcp, dragon):
 async def test_update_with_invalid_values(mcp, dragon):
     before = await water(mcp, next_due="2027-01-10")
 
-    assert "must not be after ends_on" in await error(mcp, "update_schedule", id=before["id"], ends_on="2027-01-05")
+    assert "must not be after ends_on" in await error(mcp, "update_schedule", id=before["id"], next_due="2027-03-01")
+    assert "must not be before today" in await error(mcp, "update_schedule", id=before["id"], ends_on="2026-12-11")
 
     assert await call(mcp, "list_schedules") == listed(before)
 
@@ -168,3 +169,56 @@ async def test_delete(mcp, db, dragon):
 
 async def test_unknown_id(mcp):
     assert "No schedule with id 999." in await error(mcp, "update_schedule", id=999, every_days=5)
+
+
+# Review fixes: bounded values, dates checked only where given, schedules of deleted plants.
+
+
+@pytest.mark.parametrize("args, message", [
+    ({"every_days": 367}, "less than or equal to 366"),
+    ({"every_days": 2_000_000_000}, "less than or equal to 366"),
+    ({"next_due": "9999-12-31"}, "should be less than 9000-01-01"),
+    ({"ends_on": "9000-01-01"}, "should be less than 9000-01-01"),
+])
+async def test_out_of_range_values(mcp, db, dragon, args, message):
+    assert message in await error(mcp, "create_schedule", plant="Dragon", action="water", **{"every_days": 10} | args)
+    assert await count(db) == 0
+
+
+@pytest.mark.parametrize("tool", ["update_schedule", "delete_schedule"])
+async def test_id_out_of_range(mcp, dragon, tool):
+    assert "less than or equal to 9223372036854775807" in await error(mcp, tool, id=2**63)
+
+
+async def test_nul_byte_is_answered_as_invalid_input(mcp, db, dragon):
+    assert "Invalid input" in await error(mcp, "create_schedule", plant="Dragon", action="water", every_days=3,
+                                          notes="a\x00b")
+    assert await count(db) == 0
+
+
+async def test_new_every_days_may_land_after_ends_on(mcp, db, dragon):
+    schedule = await water(mcp, every_days=3, next_due="2026-12-12", ends_on="2026-12-20")
+    await db.execute("INSERT INTO care_log (schedule_id, at, skipped, \"by\") VALUES (1, '2026-12-12 10:00Z', false, 'Ann')")
+
+    updated = await call(mcp, "update_schedule", id=schedule["id"], every_days=30)
+
+    assert (updated["next_due"], updated["ends_on"]) == ("2027-01-11", "2026-12-20")
+
+
+async def test_ended_schedule_can_be_edited(mcp, clock, dragon):
+    schedule = await water(mcp, next_due="2026-12-12", ends_on="2026-12-13")
+    clock.at = datetime(2026, 12, 20, 12, tzinfo=UTC)
+
+    updated = await call(mcp, "update_schedule", id=schedule["id"], notes="was too often")
+    revived = await call(mcp, "update_schedule", id=schedule["id"], ends_on="2027-02-28")
+
+    assert (updated["notes"], updated["active"]) == ("was too often", False)
+    assert revived["active"]
+
+
+async def test_schedules_of_deleted_plants_are_gone(mcp, dragon):
+    schedule = await water(mcp)
+    await call(mcp, "delete_plant", name="Dragon")
+
+    assert "No schedule with id" in await error(mcp, "update_schedule", id=schedule["id"], every_days=5)
+    assert "No schedule with id" in await error(mcp, "delete_schedule", id=schedule["id"])

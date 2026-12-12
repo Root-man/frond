@@ -112,3 +112,38 @@ async def test_duplicate_actions(app, mcp, bot, clock):
     await run_digest(app)
 
     assert bot.sent[0]["text"] == "Winter schedules ended: Dragon (water). Ask Claude for new ones."
+
+
+async def test_left_out_when_already_replaced(app, mcp, bot, clock):
+    await plant(mcp, "Dragon")
+    await plant(mcp, "Fern")
+    for name in ("Dragon", "Fern"):
+        await ending(mcp, clock, name, "water", "2027-02-28")
+    await schedule(mcp, "Dragon", "water", next_due="2027-03-01")  # spring, made ahead in February
+    await schedule(mcp, "Fern", "mist", next_due="2027-03-01")  # a different action replaces nothing
+    on(clock, "2027-03-01")
+
+    await run_digest(app)
+
+    assert [m["text"] for m in bot.sent if "ended" in m["text"]] == [
+        "Winter schedules ended: Fern (water). Ask Claude for new ones."
+    ]
+
+
+async def test_sent_when_the_digest_fails(app, mcp, bot, clock):
+    await plant(mcp, "Dragon")
+    await ending(mcp, clock, "Dragon", "water", "2027-02-28")
+    await schedule(mcp, "Dragon", "mist", next_due="2027-02-28", ends_on="2027-03-31")  # due: the digest has a task
+    on(clock, "2027-03-01")
+    send = bot._do_post
+
+    async def digest_rejected(endpoint, data, **kwargs):
+        if endpoint == "sendMessage" and data.get("reply_markup"):
+            raise RuntimeError("Bad Request: message is too long")
+        return await send(endpoint, data, **kwargs)
+
+    with bot._unfrozen():
+        bot._do_post = digest_rejected
+    await run_digest(app)
+
+    assert [m["text"] for m in bot.sent] == ["Winter schedules ended: Dragon (water). Ask Claude for new ones."]

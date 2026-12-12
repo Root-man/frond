@@ -14,6 +14,7 @@ import pytest
 from conftest import mcp_client
 from fakes import SoftAuthenticator, b64url
 
+from frond import oauth
 from frond.app import create_app
 
 ISSUER = "https://frond.example.com"
@@ -65,8 +66,8 @@ async def pending_login(http, client) -> str:
 
 
 async def register_passkey(http, authenticator):
-    options = (await http.post("/setup/options", params={"token": "setup-secret"})).json()
-    response = await http.post("/setup/verify", params={"token": "setup-secret"}, json=authenticator.create(options, ISSUER))
+    options = (await http.post("/setup/options", headers={"X-Setup-Token": "setup-secret"})).json()
+    response = await http.post("/setup/verify", headers={"X-Setup-Token": "setup-secret"}, json=authenticator.create(options, ISSUER))
     assert response.status_code == 200, response.text
 
 
@@ -343,3 +344,90 @@ async def test_revoke(http):
     response = await token(http, client, grant_type="refresh_token", refresh_token=tokens["refresh_token"])
     assert response.status_code == 400
     assert response.json()["error"] == "invalid_grant"
+
+
+# Review fixes: consent on /login, redirect URIs, limits on what strangers can make frond keep, user verification.
+
+
+async def test_login_page_names_client_and_redirect(http):
+    client = (await http.post("/register", json={"redirect_uris": [REDIRECT], "client_name": "<b>Claude</b>"})).json()
+    location = (await authorize(http, client)).headers["location"]
+
+    page = (await http.get(location)).text
+
+    assert "<strong>&lt;b&gt;Claude&lt;/b&gt;</strong> asks for full access" in page
+    assert "sent back to <strong>https://claude.example.com</strong>" in page
+    assert (await http.get("/login")).status_code == 400
+    assert (await http.get("/login", params={"req": "made-up"})).status_code == 400
+
+
+@pytest.mark.parametrize("uri, ok", [
+    ("https://claude.ai/api/mcp/auth_callback", True),
+    ("http://localhost:6274/callback", True),
+    ("http://127.0.0.1/cb", True),
+    ("http://[::1]:8080/cb", True),
+    ("http://evil.example.com/cb", False),
+    ("javascript:alert(1)", False),
+    ("data:text/html,hi", False),
+    ("evil-app://cb", False),
+])
+async def test_redirect_uri_must_be_https_or_loopback(http, db, uri, ok):
+    response = await http.post("/register", json={"redirect_uris": [uri]})
+
+    assert response.status_code == (201 if ok else 400), response.text
+    if not ok:
+        assert response.json()["error"] == "invalid_redirect_uri"
+    assert await db.fetchval("SELECT count(*) FROM oauth_client") == ok
+
+
+async def test_oversized_client_metadata(http, db):
+    response = await http.post("/register", json={"redirect_uris": [REDIRECT], "client_name": "A" * 10_000})
+
+    assert response.status_code == 400
+    assert response.json()["error"] == "invalid_client_metadata"
+    assert await db.fetchval("SELECT count(*) FROM oauth_client") == 0
+
+
+async def test_unused_clients_are_capped(app, http, db, clock):
+    used, _ = await tokens_for(http)
+    unused = []
+    for _ in range(oauth.MAX_UNUSED_CLIENTS + 3):
+        clock.at += timedelta(seconds=1)
+        unused.append((await register_client(http))["client_id"])
+
+    kept = {r["client_id"] for r in await db.fetch("SELECT client_id FROM oauth_client")}
+
+    assert kept == {used["client_id"], *unused[3:]}  # the 3 oldest unused ones dropped, the signed-in one kept
+
+
+async def test_pending_sign_ins_are_capped(app, http):
+    client = await register_client(http)
+    first = await pending_login(http, client)
+    for _ in range(oauth.MAX_PENDING):
+        await pending_login(http, client)
+
+    assert len(app.oauth.pending) == oauth.MAX_PENDING
+    assert first not in app.oauth.pending
+
+
+async def test_expired_tokens_are_pruned(app, http, db, clock):
+    await tokens_for(http)
+    clock.at += oauth.REFRESH_TTL + timedelta(seconds=1)
+
+    await tokens_for(http)
+
+    assert await db.fetchval("SELECT count(*) FROM oauth_token") == 1
+
+
+async def test_login_requires_user_verification(http, db):
+    client, authenticator = await register_client(http), SoftAuthenticator()
+    await register_passkey(http, authenticator)
+    req = await pending_login(http, client)
+    options = await login_options(http, req)
+    authenticator.verified = False  # a security key that was only touched
+
+    response = await login_verify(http, req, authenticator.get(options, ISSUER))
+
+    assert options["userVerification"] == "required"
+    assert response.status_code == 400
+    assert await codes(db) == 0
