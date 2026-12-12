@@ -41,6 +41,16 @@ CREATE TABLE IF NOT EXISTS schedule (
     deleted_at timestamptz
 );
 
+-- One row per ✅ (skipped false) or ⏭ (skipped true) press. "by" is the presser's Telegram name.
+CREATE TABLE IF NOT EXISTS care_log (
+    id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    schedule_id bigint NOT NULL REFERENCES schedule,
+    at          timestamptz NOT NULL,
+    skipped     boolean NOT NULL,
+    "by"        text NOT NULL
+);
+CREATE INDEX IF NOT EXISTS care_log_schedule_id ON care_log (schedule_id, at);
+
 CREATE TABLE IF NOT EXISTS passkey (
     id            bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     credential_id bytea NOT NULL UNIQUE,

@@ -1,3 +1,4 @@
+from collections import defaultdict
 from collections.abc import Callable
 from datetime import date, datetime, timedelta
 from typing import Annotated, Literal, TypedDict
@@ -34,6 +35,16 @@ def select(source: str = "schedule") -> str:
         FROM {source} s JOIN plant p ON p.id = s.plant_id LEFT JOIN location l ON l.id = p.location_id"""
 
 
+class LogEntry(TypedDict):
+    at: datetime
+    skipped: bool
+    by: str
+
+
+class ListedSchedule(Schedule):
+    log: list[LogEntry]  # the last 5 presses, newest first
+
+
 ORDER = "ORDER BY lower(p.name), s.action, s.id"
 
 
@@ -59,8 +70,9 @@ def register(mcp: MCPServer, pool: asyncpg.Pool, clock: Callable[[], datetime], 
         return ToolError(f"No schedule with id {id}.")
 
     @mcp.tool()
-    async def list_schedules(plant: str | None = None, include_ended: bool = False) -> list[Schedule]:
-        """List the schedules of one plant, or of all plants, sorted by plant name, then action.
+    async def list_schedules(plant: str | None = None, include_ended: bool = False) -> list[ListedSchedule]:
+        """List the schedules of one plant, or of all plants, sorted by plant name, then action, each with its last
+        5 care log entries (✅ done or ⏭ skipped on Telegram), newest first.
         Ended schedules (today after ends_on) are left out unless `include_ended`."""
         async with pool.acquire() as conn:
             if plant is not None:
@@ -72,7 +84,17 @@ def register(mcp: MCPServer, pool: asyncpg.Pool, clock: Callable[[], datetime], 
                 AND ($4 OR $1 <= s.ends_on) {ORDER}""",
                 today(), plant is None, plant, include_ended,
             )
-        return [dict(r) for r in rows]
+            logs = await conn.fetch(
+                """SELECT schedule_id, at, skipped, "by" FROM (
+                    SELECT *, row_number() OVER (PARTITION BY schedule_id ORDER BY at DESC, id DESC) AS n
+                    FROM care_log WHERE schedule_id = any($1)
+                ) c WHERE n <= 5 ORDER BY at DESC, id DESC""",
+                [r["id"] for r in rows],
+            )
+        log = defaultdict(list)
+        for entry in logs:
+            log[entry["schedule_id"]].append({"at": entry["at"], "skipped": entry["skipped"], "by": entry["by"]})
+        return [dict(r) | {"log": log[r["id"]]} for r in rows]
 
     @mcp.tool()
     async def create_schedule(
@@ -111,16 +133,20 @@ def register(mcp: MCPServer, pool: asyncpg.Pool, clock: Callable[[], datetime], 
         ends_on: date | None = None,
         notes: str | None = None,
     ) -> Schedule:
-        """Update a schedule by id. Only the given fields change."""
+        """Update a schedule by id. Only the given fields change. A changed every_days counts from the last press:
+        next_due becomes that day + every_days (unless next_due is given), or stays as it is if it was never pressed."""
         now = today()
         async with pool.acquire() as conn, conn.transaction():
             row = await conn.fetchrow(
                 f"""WITH changed AS (
                     UPDATE schedule SET action = coalesce($3, action), every_days = coalesce($4, every_days),
-                        next_due = coalesce($5, next_due), ends_on = coalesce($6, ends_on), notes = coalesce($7, notes)
+                        next_due = coalesce($5, CASE WHEN $4 <> every_days THEN (
+                            SELECT (max(at) AT TIME ZONE $8)::date + $4 FROM care_log WHERE schedule_id = schedule.id
+                        ) END, next_due),
+                        ends_on = coalesce($6, ends_on), notes = coalesce($7, notes)
                     WHERE id = $2 AND {ALIVE} RETURNING *
                 ) {select("changed")}""",
-                now, id, action, every_days, next_due, ends_on, notes,
+                now, id, action, every_days, next_due, ends_on, notes, tz.key,
             )
             if not row:
                 raise gone(id)

@@ -4,7 +4,7 @@ from html import escape
 from itertools import groupby
 
 import asyncpg
-from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ParseMode
 
 from frond.config import Config
@@ -44,4 +44,47 @@ async def send(bot: Bot, pool: asyncpg.Pool, config: Config, clock: Callable[[],
     await bot.send_message(
         config.telegram_chat_id, "\n\n".join(groups), parse_mode=ParseMode.HTML,
         reply_markup=InlineKeyboardMarkup(keyboard),
+    )
+
+
+async def press(update: Update, pool: asyncpg.Pool, config: Config, clock: Callable[[], datetime]) -> None:
+    """Handle ✅ (d:<schedule_id>:<YYYYMMDD next_due>) or ⏭ (s:…): log it, move the schedule, strike the line through.
+    Only the press whose next_due still matches moves the schedule, so repeated or concurrent presses log once."""
+    query = update.callback_query
+    if update.effective_chat is None or update.effective_chat.id != config.telegram_chat_id:
+        return await query.answer()
+    kind, id, due = query.data.split(":")
+    now = clock()
+    async with pool.acquire() as conn:
+        logged = await conn.fetchval(
+            f"""WITH moved AS (
+                UPDATE schedule s SET next_due = $3::date + s.every_days FROM plant p
+                WHERE s.id = $1 AND s.next_due = $2 AND p.id = s.plant_id AND s.{ALIVE} AND p.{ALIVE} RETURNING s.id
+            ) INSERT INTO care_log (schedule_id, at, skipped, "by") SELECT id, $4, $5, $6 FROM moved RETURNING id""",
+            int(id), datetime.strptime(due, "%Y%m%d").date(), now.astimezone(config.tz).date(), now, kind == "s",
+            query.from_user.full_name or f"@{query.from_user.username}",
+        )
+        gone = not logged and not await conn.fetchval(
+            f"SELECT 1 FROM schedule s JOIN plant p ON p.id = s.plant_id WHERE s.id = $1 AND s.{ALIVE} AND p.{ALIVE}",
+            int(id),
+        )
+    await query.answer("gone" if gone else None)
+    if logged or gone:
+        await strike(query)
+
+
+async def strike(query) -> None:
+    """Strike the pressed task's line through and remove its keyboard row. Struck lines are left out of the count,
+    so the line of keyboard row i is the i-th task line not struck through yet; gone lines are struck too, to keep that."""
+    message, keyboard = query.message, query.message.reply_markup.inline_keyboard
+    row = next((i for i, r in enumerate(keyboard) if query.data in (b.callback_data for b in r)), None)
+    if row is None:  # a stale client's press on a line already struck
+        return
+    lines = message.text_html.split("\n")
+    open_lines = [i for i, line in enumerate(lines) if line and not line.startswith(("🌿", "<s>"))]
+    lines[open_lines[row]] = f"<s>{lines[open_lines[row]]}</s>"
+    # shortcut: two lines pressed at the same instant each edit from the message before both presses, so one strike
+    # can be lost (both presses are still logged); keep digests in the database if this is ever seen.
+    await query.edit_message_text(
+        "\n".join(lines), parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup(keyboard[:row] + keyboard[row + 1:]),
     )

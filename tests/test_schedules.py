@@ -11,6 +11,11 @@ async def water(mcp, plant="Dragon", **args):
                       every_days=args.pop("every_days", 10), **args)
 
 
+def listed(*schedules):
+    """Schedules as list_schedules returns them when they have never been pressed."""
+    return [s | {"log": []} for s in schedules]
+
+
 async def count(db):
     return await db.fetchval("SELECT count(*) FROM schedule")
 
@@ -105,8 +110,8 @@ async def test_list_by_plant_and_all(mcp, dragon):
     fern_mist = await water(mcp, "Fern", action="mist")
     dragon_water = await water(mcp, "Dragon")
 
-    assert await call(mcp, "list_schedules", plant="fern") == [fern_mist, fern_water]
-    assert await call(mcp, "list_schedules") == [dragon_water, fern_mist, fern_water]
+    assert await call(mcp, "list_schedules", plant="fern") == listed(fern_mist, fern_water)
+    assert await call(mcp, "list_schedules") == listed(dragon_water, fern_mist, fern_water)
 
 
 async def test_ended_schedules_hidden_by_default(mcp, clock, dragon):
@@ -114,8 +119,8 @@ async def test_ended_schedules_hidden_by_default(mcp, clock, dragon):
     running = await water(mcp, ends_on="2027-01-13")
     clock.at = datetime(2026, 12, 13, 12, 0, tzinfo=UTC)
 
-    assert await call(mcp, "list_schedules") == [running]
-    assert await call(mcp, "list_schedules", include_ended=True) == [ended | {"active": False}, running]
+    assert await call(mcp, "list_schedules") == listed(running)
+    assert await call(mcp, "list_schedules", include_ended=True) == listed(ended | {"active": False}, running)
 
 
 async def test_deleted_plants_schedules_hidden(mcp, dragon):
@@ -139,7 +144,7 @@ async def test_update(mcp, dragon):
     updated = await call(mcp, "update_schedule", id=before["id"], notes="let top 3 cm dry", ends_on="2027-01-31")
 
     assert updated == before | {"notes": "let top 3 cm dry", "ends_on": "2027-01-31"}
-    assert await call(mcp, "list_schedules") == [updated]
+    assert await call(mcp, "list_schedules") == listed(updated)
 
 
 async def test_update_with_invalid_values(mcp, dragon):
@@ -147,7 +152,7 @@ async def test_update_with_invalid_values(mcp, dragon):
 
     assert "must not be after ends_on" in await error(mcp, "update_schedule", id=before["id"], ends_on="2027-01-05")
 
-    assert await call(mcp, "list_schedules") == [before]
+    assert await call(mcp, "list_schedules") == listed(before)
 
 
 async def test_delete(mcp, db, dragon):

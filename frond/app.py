@@ -8,7 +8,7 @@ import asyncpg
 from mcp.server.mcpserver import MCPServer
 from starlette.applications import Starlette
 from telegram import Bot
-from telegram.ext import Application
+from telegram.ext import Application, CallbackQueryHandler
 
 from frond import digest, locations, oauth, passkeys, plants, schedules
 from frond.config import Config
@@ -56,5 +56,8 @@ async def create_app(config: Config, clock: Clock = utc_now, bot: Bot | None = N
             lambda context: digest.send(context.bot, pool, config, clock),
             config.notify_time.replace(tzinfo=config.tz), name="digest",
         )
+        telegram.add_handler(CallbackQueryHandler(
+            lambda update, context: digest.press(update, pool, config, clock), pattern=r"^[ds]:\d+:\d{8}$",
+        ))
         async with telegram:
             yield Frond(config, clock, pool, mcp, provider, http, telegram)

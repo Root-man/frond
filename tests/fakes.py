@@ -5,6 +5,7 @@ import itertools
 import json
 import os
 from datetime import datetime
+from html.parser import HTMLParser
 
 import cbor2
 from cryptography.hazmat.primitives import hashes
@@ -23,6 +24,29 @@ class FakeClock:
         return self.at
 
 
+class TelegramHtml(HTMLParser):
+    """Turns HTML into text and entities, as Telegram does with parse_mode HTML. Only <s> is used so far."""
+
+    def __init__(self, html: str):
+        super().__init__()
+        self.text, self.entities, self.open = "", [], []
+        self.feed(html)
+        self.close()
+
+    def position(self) -> int:
+        return len(self.text.encode("utf-16-le")) // 2  # Telegram counts in UTF-16 code units
+
+    def handle_starttag(self, tag, attrs):
+        self.open.append(self.position())
+
+    def handle_endtag(self, tag):
+        start = self.open.pop()
+        self.entities.append({"type": {"s": "strikethrough"}[tag], "offset": start, "length": self.position() - start})
+
+    def handle_data(self, data):
+        self.text += data
+
+
 class FakeBot(Bot):
     """A bot that records every Bot API call instead of sending it to Telegram."""
 
@@ -30,7 +54,20 @@ class FakeBot(Bot):
         super().__init__("123:fake")
         with self._unfrozen():
             self.calls: list[tuple[str, dict]] = []
+            self.messages: dict[int, dict] = {}  # message_id -> text, entities and reply_markup, as Telegram holds them
             self._ids = itertools.count(1)
+
+    @property
+    def answered(self) -> list[dict]:
+        return [data for endpoint, data in self.calls if endpoint == "answerCallbackQuery"]
+
+    def store(self, message_id: int, data: dict) -> None:
+        html = TelegramHtml(data["text"]) if data.get("parse_mode") == "HTML" else None
+        self.messages[message_id] = {
+            "text": html.text if html else data["text"],
+            "entities": html.entities if html else [],
+            **({"reply_markup": data["reply_markup"].to_dict()} if data.get("reply_markup") else {}),
+        }
 
     @property
     def sent(self) -> list[dict]:
@@ -49,26 +86,29 @@ class FakeBot(Bot):
                 await asyncio.sleep(0.1)
                 return []
             case "sendMessage":
-                return {
-                    "message_id": next(self._ids),
-                    "date": 0,
-                    "chat": {"id": data["chat_id"], "type": "private"},
-                    "text": data["text"],
-                }
+                message_id = next(self._ids)
+                self.store(message_id, data)
+                chat = {"id": data["chat_id"], "type": "private"}
+                return {"message_id": message_id, "date": 0, "chat": chat} | self.messages[message_id]
+            case "editMessageText":
+                self.store(data["message_id"], data)
+                return True
             case _:
                 return True
 
-    async def press(self, app: Application, chat_id: int, message_id: int, data: str, user: str = "Tester"):
-        """Deliver a callback query, as if `user` pressed the button carrying `data`."""
+    async def press(self, app: Application, chat_id: int, message_id: int, data: str, user: str = "Tester", **sender):
+        """Deliver a callback query, as if `user` pressed the button carrying `data` on the message as it is now.
+        `sender` overrides fields of the presser, e.g. last_name or username."""
         update = Update.de_json(
             {
                 "update_id": next(self._ids),
                 "callback_query": {
                     "id": str(next(self._ids)),
-                    "from": {"id": 1, "is_bot": False, "first_name": user},
+                    "from": {"id": 1, "is_bot": False, "first_name": user} | sender,
                     "chat_instance": "1",
                     "data": data,
-                    "message": {"message_id": message_id, "date": 0, "chat": {"id": chat_id, "type": "private"}},
+                    "message": {"message_id": message_id, "date": 0, "chat": {"id": chat_id, "type": "private"}}
+                    | self.messages.get(message_id, {}),
                 },
             },
             self,
