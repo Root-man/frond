@@ -83,6 +83,7 @@ async def test_get_by_name(mcp):
         "size": "50 cm",
         "health": "excellent",
         "notes": "likes the lamp",
+        "journal": [],
     }
 
 
@@ -94,7 +95,7 @@ async def test_move_to_another_location(mcp):
     moved = await call(mcp, "update_plant", name="Dragon", location="Bathroom")
 
     assert moved == before | {"location": "Bathroom"}
-    assert await call(mcp, "get_plant", name="Dragon") == moved
+    assert await call(mcp, "get_plant", name="Dragon") == moved | {"journal": []}
 
 
 async def test_unassign_location(mcp):

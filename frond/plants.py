@@ -4,6 +4,7 @@ from typing import TypedDict
 
 import asyncpg
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 
 from frond.locations import ALIVE, clean_name, name_taken, not_found
 
@@ -16,6 +17,15 @@ class Plant(TypedDict):
     size: str
     health: str
     notes: str
+
+
+class JournalEntry(TypedDict):
+    written_at: datetime
+    text: str
+
+
+class PlantWithJournal(Plant):
+    journal: list[JournalEntry]
 
 
 def select(source: str = "plant") -> str:
@@ -48,13 +58,35 @@ def register(mcp: MCPServer, pool: asyncpg.Pool, clock: Callable[[], datetime]) 
         return [dict(r) for r in rows]
 
     @mcp.tool()
-    async def get_plant(name: str) -> Plant:
-        """Get a plant by name (case-insensitive)."""
+    async def get_plant(name: str) -> PlantWithJournal:
+        """Get a plant by name (case-insensitive), with its journal, newest entry first."""
         name = clean_name(name, "plant")
         async with pool.acquire() as conn:
             row = await conn.fetchrow(f"{select()} WHERE lower(p.name) = lower($1) AND p.{ALIVE}", name)
             if not row:
                 raise await not_found(conn, name, "plant")
+            journal = await conn.fetch(
+                f"""SELECT j.written_at, j.text FROM journal j JOIN plant p ON p.id = j.plant_id
+                WHERE lower(p.name) = lower($1) AND p.{ALIVE} ORDER BY j.written_at DESC, j.id DESC""",
+                name,
+            )
+        return dict(row) | {"journal": [dict(r) for r in journal]}
+
+    @mcp.tool()
+    async def add_journal_entry(plant: str, text: str) -> JournalEntry:
+        """Add a dated note to a plant's journal. Entries cannot be edited or deleted: correct one with a new entry."""
+        plant = clean_name(plant, "plant")
+        text = text.strip()
+        if not text:
+            raise ToolError("A journal entry must not be blank.")
+        async with pool.acquire() as conn:
+            row = await conn.fetchrow(
+                f"""INSERT INTO journal (plant_id, written_at, text)
+                SELECT id, $2, $3 FROM plant WHERE lower(name) = lower($1) AND {ALIVE} RETURNING written_at, text""",
+                plant, clock(), text,
+            )
+            if not row:
+                raise await not_found(conn, plant, "plant")
         return dict(row)
 
     @mcp.tool()

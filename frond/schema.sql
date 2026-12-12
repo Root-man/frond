@@ -22,3 +22,10 @@ CREATE TABLE IF NOT EXISTS plant (
     deleted_at  timestamptz
 );
 CREATE UNIQUE INDEX IF NOT EXISTS plant_name_key ON plant (lower(name)) WHERE deleted_at IS NULL;
+
+CREATE TABLE IF NOT EXISTS journal (
+    id         bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    plant_id   bigint NOT NULL REFERENCES plant,
+    written_at timestamptz NOT NULL,
+    text       text NOT NULL
+);
