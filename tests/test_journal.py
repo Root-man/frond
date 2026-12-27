@@ -15,7 +15,7 @@ async def test_add_an_entry(mcp, clock):
 
     entry = await call(mcp, "add_journal_entry", plant="dragon", text="Two yellow leaves at the bottom")
 
-    assert entry == {"written_at": "2026-12-12T10:00:00Z", "text": "Two yellow leaves at the bottom"}
+    assert entry == {"written_at": "2026-12-12T10:00:00Z", "text": "Two yellow leaves at the bottom", "photo_id": None}
 
 
 async def test_journal_in_get_plant_newest_first(mcp, clock):
@@ -26,8 +26,8 @@ async def test_journal_in_get_plant_newest_first(mcp, clock):
     await call(mcp, "add_journal_entry", plant="Dragon", text="B")
 
     assert await journal(mcp, "Dragon") == [
-        {"written_at": "2026-12-05T09:00:00Z", "text": "B"},
-        {"written_at": "2026-12-01T09:00:00Z", "text": "A"},
+        {"written_at": "2026-12-05T09:00:00Z", "text": "B", "photo_id": None},
+        {"written_at": "2026-12-01T09:00:00Z", "text": "A", "photo_id": None},
     ]
 
 

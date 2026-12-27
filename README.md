@@ -33,8 +33,11 @@ and nobody is paged.
 - **Daily digest on Telegram:** one message at a configured time listing everything due today or
   overdue, grouped by location, with ✅ (done) and ⏭ (skip) per task.
 - **Season-end notice:** a separate Telegram message when schedules reach their end date.
+- **Photos:** send one to the Telegram chat and pick the plant; it becomes a journal entry with the
+  caption as its text. Claude can look at every photo, so *"check Dragon"* compares the newest one
+  with the older ones. A plant's picture is its newest photo.
 
-Not in the MVP: photos, an admin UI for the data (Claude is the UI), user accounts, vacation mode,
+Not in the MVP: an admin UI for the data (Claude is the UI), user accounts, vacation mode,
 marking tasks done over MCP or for another day, plant identification, weather, built-in care
 recommendations (Claude decides these), missed-digest catch-up, alerting.
 
@@ -48,7 +51,7 @@ recommendations (Claude decides these), missed-digest catch-up, alerting.
                        ├ /mcp            MCP, streamable HTTP, needs a bearer token
                        ├ OAuth endpoints  /authorize /token /register /.well-known/*
                        ├ /login, /setup   passkey pages (the only web UI)
-                       ├ Telegram bot     ✅ / ⏭ callbacks
+                       ├ Telegram bot     ✅ / ⏭ callbacks, photos
                        └ daily job        digest + season-end notice at FROND_NOTIFY_TIME
                               │
                               ▼
@@ -71,7 +74,7 @@ pollers and two digests a day.
 
 ## MCP tools
 
-Only CRUD, for three things. Each tool returns the records it touched.
+CRUD for three things, plus `get_photo`. Each CRUD tool returns the records it touched.
 
 | Location | Plant | Schedule |
 |---|---|---|
@@ -81,6 +84,7 @@ Only CRUD, for three things. Each tool returns the records it touched.
 | `update_location` | `update_plant` | `delete_schedule` |
 | `delete_location` | `delete_plant` | |
 | | `add_journal_entry` | |
+| | `get_photo` (one image, by the `photo_id` in plants and journal entries) | |
 
 Plants and locations are addressed by **name**. Nothing marks a task done over MCP: that is
 Telegram's job.
@@ -96,6 +100,7 @@ agent. Only what the code acts on is structured.
 | `location` | `id`, `name`, `deleted_at` | `light`, `humidity`, `notes` |
 | `plant` | `id`, `name`, `location_id` (nullable), `deleted_at` | `species`, `pot`, `size`, `health`, `notes` |
 | `journal` | `id`, `plant_id`, `written_at` | `text` |
+| `photo` | `journal_id`, `jpeg` (the picture itself) | — |
 | `schedule` | `id`, `plant_id`, `action` (fixed list), `every_days` (1–366), `next_due` (date), `ends_on` (date), `deleted_at` | `notes` (e.g. "until runoff, let top 3 cm dry") |
 | `care_log` | `id`, `schedule_id`, `at` (timestamp), `skipped` (bool), `by` (Telegram name) | — |
 
@@ -138,6 +143,9 @@ of time.
 The bot reads only one chat, `FROND_TELEGRAM_CHAT_ID`. It can be a private chat or a group (so a
 partner can press buttons too); updates from any other chat are ignored. It does not take commands.
 
+In a group, turn off the bot's privacy mode (@BotFather, `/setprivacy`), then remove the bot from the
+group and add it back. With privacy mode on it only sees photos sent as replies to its own messages.
+
 - **Digest**, once a day at `FROND_NOTIFY_TIME`: tasks due today or overdue, grouped by location,
   each with ✅ and ⏭. If nothing is due, nothing is sent.
 - **Pressing a button** records the press with the current timestamp and the presser's name, then
@@ -149,6 +157,10 @@ partner can press buttons too); updates from any other chat are ignored. It does
   message, e.g. *"Winter schedules ended: Dragon (water), Fern (mist, water). Ask Claude for new
   ones."* A schedule already followed by a later one for the same plant and action is left out. The
   notice is sent even if the digest fails.
+- **Photo:** the bot answers a photo with "Which plant?" and a button per plant. A press saves the
+  photo and its caption to that plant's journal, in the largest size Telegram offers up to 700 KB.
+  Each photo of an album is asked about separately. Images sent as files are ignored. An entry
+  cannot be moved or deleted, so a photo saved to the wrong plant stays there.
 
 If the pod is down at the digest time, that day's digest and notice are not sent. Overdue tasks
 appear again the next day.
@@ -233,7 +245,10 @@ the first change to an existing table needs one.
 - **One process** for MCP, the bot and the daily job; one replica.
 - **Personal-project reliability:** no catch-up for missed digests, no alerting, no backups of its
   own.
-- **No photos in the MVP.** MCP is a poor channel for images; Telegram uploads may come later.
+- **Photos come in through Telegram and are read over MCP.** Claude cannot pass on a picture attached
+  to its chat: it would have to write the file out as base64 text.
+- **Photos are stored in Postgres**, not on a volume or as Telegram file ids, so `pg_dump` is still
+  everything and the pod stays stateless.
 
 ## Prior art
 
@@ -248,4 +263,4 @@ the first change to an existing table needs one.
 The MVP is complete: app skeleton (#1), location tools (#2), plant tools (#3), plant journal (#4),
 schedule tools (#5), passkey `/setup` (#6), OAuth 2.1 for `/mcp` with passkey `/login` (#7), the
 daily digest (#8), button presses and the care log (#9), the season-end notice (#10), and the
-container image released by GitHub Actions (#11). The test harness lives in `tests/`.
+container image released by GitHub Actions (#11). Photos came after it (#13). The test harness lives in `tests/`.

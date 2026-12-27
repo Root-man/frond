@@ -5,6 +5,7 @@ import itertools
 import json
 import os
 from datetime import datetime
+from types import SimpleNamespace
 from html.parser import HTMLParser
 
 import cbor2
@@ -55,7 +56,15 @@ class FakeBot(Bot):
         with self._unfrozen():
             self.calls: list[tuple[str, dict]] = []
             self.messages: dict[int, dict] = {}  # message_id -> text, entities and reply_markup, as Telegram holds them
+            self.photos: dict[int, dict] = {}  # message_id -> a message with a photo, sent by a user
             self._ids = itertools.count(1)
+
+    @property
+    def request(self):
+        """Serves file downloads: the content is the end of the URL, i.e. the file_id (see getFile)."""
+        async def retrieve(url, **_):
+            return url.rsplit("/", 1)[1].encode()
+        return SimpleNamespace(retrieve=retrieve)
 
     @property
     def answered(self) -> list[dict]:
@@ -66,6 +75,9 @@ class FakeBot(Bot):
         self.messages[message_id] = {
             "text": html.text if html else data["text"],
             "entities": html.entities if html else [],
+            # An edit keeps the message a reply to the same one.
+            **{k: v for k, v in self.messages.get(message_id, {}).items() if k == "reply_to_message"},
+            **({"reply_to_message": self.photos[data["reply_parameters"].message_id]} if data.get("reply_parameters") else {}),
             **({"reply_markup": data["reply_markup"].to_dict()} if data.get("reply_markup") else {}),
         }
 
@@ -90,11 +102,28 @@ class FakeBot(Bot):
                 self.store(message_id, data)
                 chat = {"id": data["chat_id"], "type": "private"}
                 return {"message_id": message_id, "date": 0, "chat": chat} | self.messages[message_id]
+            case "getFile":
+                return {"file_id": data["file_id"], "file_unique_id": "u", "file_path": f"photos/{data['file_id']}"}
             case "editMessageText":
                 self.store(data["message_id"], data)
                 return True
             case _:
                 return True
+
+    async def photo(self, app: Application, chat_id: int, caption: str | None = None, sizes=((90, 2_000), (1280, 200_000))):
+        """Deliver a photo sent to the chat, in `sizes` of (width, bytes), each with the file_id "w<width>"."""
+        message_id = next(self._ids)
+        self.photos[message_id] = {
+            "message_id": message_id,
+            "date": 0,
+            "chat": {"id": chat_id, "type": "private"},
+            "from": {"id": 1, "is_bot": False, "first_name": "Tester"},
+            "photo": [
+                {"file_id": f"w{w}", "file_unique_id": f"w{w}", "width": w, "height": w, "file_size": size} for w, size in sizes
+            ],
+            **({"caption": caption} if caption else {}),
+        }
+        await app.process_update(Update.de_json({"update_id": next(self._ids), "message": self.photos[message_id]}, self))
 
     async def press(self, app: Application, chat_id: int, message_id: int, data: str, user: str = "Tester", **sender):
         """Deliver a callback query, as if `user` pressed the button carrying `data` on the message as it is now.
