@@ -11,7 +11,7 @@ from starlette.applications import Starlette
 from telegram import Bot
 from telegram.ext import Application, CallbackQueryHandler
 
-from frond import digest, locations, oauth, passkeys, plants, schedules
+from frond import digest, locations, oauth, passkeys, photos, plants, schedules
 from frond.config import Config
 
 SCHEMA = (Path(__file__).parent / "schema.sql").read_text()
@@ -47,6 +47,7 @@ async def create_app(config: Config, clock: Clock = utc_now, bot: Bot | None = N
         locations.register(mcp, pool, clock)
         plants.register(mcp, pool, clock, config.tz)
         schedules.register(mcp, pool, clock, config.tz)
+        photos.register(mcp)
         passkeys.register(mcp, pool, clock, config)
         oauth.register(mcp, provider, pool, config)
         # Binding to all interfaces turns off the SDK's localhost-only Host check.
