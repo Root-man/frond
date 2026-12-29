@@ -23,6 +23,7 @@ async def test_create_plant_in_a_location(mcp):
         "size": "50 cm",
         "health": "excellent",
         "notes": "",
+        "photo_id": None,
     }
 
 
@@ -83,6 +84,7 @@ async def test_get_by_name(mcp):
         "size": "50 cm",
         "health": "excellent",
         "notes": "likes the lamp",
+        "photo_id": None,
         "journal": [],
         "schedules": [],
     }

@@ -30,6 +30,12 @@ CREATE TABLE IF NOT EXISTS journal (
     text       text NOT NULL
 );
 
+-- A photo is a journal entry with a picture; the entry's text is the photo's caption.
+CREATE TABLE IF NOT EXISTS photo (
+    journal_id bigint PRIMARY KEY REFERENCES journal,
+    jpeg       bytea NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS schedule (
     id         bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     plant_id   bigint NOT NULL REFERENCES plant,

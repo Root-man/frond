@@ -19,11 +19,13 @@ class Plant(TypedDict):
     size: str
     health: str
     notes: str
+    photo_id: int | None
 
 
 class JournalEntry(TypedDict):
     written_at: datetime
     text: str
+    photo_id: int | None
 
 
 class PlantWithJournal(Plant):
@@ -32,8 +34,9 @@ class PlantWithJournal(Plant):
 
 
 def select(source: str = "plant") -> str:
-    """Plants from `source` (the table or a CTE of changed rows), with their location's name."""
-    return f"""SELECT p.name, l.name AS location, p.species, p.pot, p.size, p.health, p.notes
+    """Plants from `source` (the table or a CTE of changed rows), with their location's name and newest photo."""
+    return f"""SELECT p.name, l.name AS location, p.species, p.pot, p.size, p.health, p.notes,
+            (SELECT max(ph.journal_id) FROM photo ph JOIN journal j ON j.id = ph.journal_id WHERE j.plant_id = p.id) AS photo_id
         FROM {source} p LEFT JOIN location l ON l.id = p.location_id"""
 
 
@@ -54,7 +57,8 @@ async def location_id(conn, location: str) -> int | None:
 def register(mcp: MCPServer, pool: asyncpg.Pool, clock: Callable[[], datetime], tz: ZoneInfo) -> None:
     @tool(mcp)
     async def list_plants(location: str | None = None) -> list[Plant]:
-        """List all plants, sorted by name; with `location`, only the plants there ("" for plants with no location)."""
+        """List all plants, sorted by name; with `location`, only the plants there ("" for plants with no location).
+        photo_id is a plant's newest photo, for get_photo."""
         async with pool.acquire() as conn:
             loc = await location_id(conn, location) if location is not None else None
             rows = await conn.fetch(
@@ -65,14 +69,16 @@ def register(mcp: MCPServer, pool: asyncpg.Pool, clock: Callable[[], datetime], 
 
     @tool(mcp)
     async def get_plant(name: str) -> PlantWithJournal:
-        """Get a plant by name (case-insensitive), with its journal, newest entry first, and its active schedules."""
+        """Get a plant by name (case-insensitive), with its journal, newest entry first, and its active schedules.
+        A journal entry with a photo_id has a photo, and photo_id on the plant is the newest one: see them with get_photo."""
         name = clean_name(name, "plant")
         async with pool.acquire() as conn:
             row = await conn.fetchrow(f"{select()} WHERE lower(p.name) = lower($1) AND p.{ALIVE}", name)
             if not row:
                 raise await not_found(conn, name, "plant")
             journal = await conn.fetch(
-                f"""SELECT j.written_at, j.text FROM journal j JOIN plant p ON p.id = j.plant_id
+                f"""SELECT j.written_at, j.text, ph.journal_id AS photo_id
+                FROM journal j JOIN plant p ON p.id = j.plant_id LEFT JOIN photo ph ON ph.journal_id = j.id
                 WHERE lower(p.name) = lower($1) AND p.{ALIVE} ORDER BY j.written_at DESC, j.id DESC""",
                 name,
             )
@@ -93,7 +99,8 @@ def register(mcp: MCPServer, pool: asyncpg.Pool, clock: Callable[[], datetime], 
         async with pool.acquire() as conn:
             row = await conn.fetchrow(
                 f"""INSERT INTO journal (plant_id, written_at, text)
-                SELECT id, $2, $3 FROM plant WHERE lower(name) = lower($1) AND {ALIVE} RETURNING written_at, text""",
+                SELECT id, $2, $3 FROM plant WHERE lower(name) = lower($1) AND {ALIVE}
+                RETURNING written_at, text, NULL::bigint AS photo_id""",
                 plant, clock(), text,
             )
             if not row:
